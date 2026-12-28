@@ -98,7 +98,11 @@ def tagged(line, stamp):
 def to_lrc(timing, source_text):
     head = [row for row in source_text.splitlines() if (m := lyrics.META_TAG.match(row)) and m[1].lower() != "offset"]
     stamp = lambda t: clock(t, 2)
-    return "\n".join(head + [f"[{stamp(line['start'])}]{tagged(line, stamp)}<{stamp(line['end'])}>" for line in timing["lines"]]) + "\n"
+    rows = []
+    for line in timing["lines"]:
+        body = f"{tagged(line, stamp)}<{stamp(line['end'])}>"
+        rows.append(f"[bg:{body}]" if line["backing"] else f"[{stamp(line['start'])}]{body}")
+    return "\n".join(head + rows) + "\n"
 
 
 def to_vtt(timing, source_text):

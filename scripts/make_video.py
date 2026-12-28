@@ -118,7 +118,7 @@ def main():
     ap.add_argument("--case", choices=["lower", "normal"], default="normal")
     ap.add_argument("--image")
     ap.add_argument("--backing", choices=["free", "all"], default="free",
-                    help="background vocals: only while no main singer is singing (default), or all")
+                    help="lyrics the file marks as background: only while no main singer is singing (default), or all")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--sync", action="store_true", help="write the timing json and stop")
     ap.add_argument("--stills", metavar="PNG", help="contact sheet instead of a video")

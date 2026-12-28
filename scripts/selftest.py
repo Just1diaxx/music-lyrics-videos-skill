@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export  # noqa: E402
 import lyrics  # noqa: E402
+import sync  # noqa: E402
 import themes  # noqa: E402
 
 TTML = ('<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>'
@@ -21,6 +22,7 @@ FILES = {
     "c.lrc": ("[00:01.00][00:05.00]one two\n[00:03.00]", "line"),
     "d.srt": ("1\n00:00:01,500 --> 00:00:03,000\n<i>one</i> two\n", "line"),
     "e.vtt": ("WEBVTT\n\n00:01.000 --> 00:03.000\n<00:01.000>one <00:02.000>two &amp; three\n", "word"),
+    "g.lrc": ("[00:01.00]<00:01.00>one <00:01.50>two<00:02.00>\n[bg:<00:01.20>(over)<00:01.40>]\n", "word"),
     "f.txt": ("[Chorus]\none(two) three\n\n(four)\n", "plain"),
 }
 
@@ -49,8 +51,21 @@ def main():
     same("backing only in pauses, doubled once, repeats kept", texts(shown), ["water falls", "down", "(after)", "(again)", "both", "both"])
     same("split word", [p["text"] for p in shown[0]["words"][0]["parts"]], ["wa", "ter"])
 
+    same("lrc background", [line["backing"] for line in lyrics.parse(folder / "g.lrc")[1]], [False, True])
+    plain = lyrics.parse(folder / "f.txt")[1]
+    sync.tag_brackets(plain)
+    for n, w in enumerate(w for line in plain for w in line["words"]):
+        w["start"], w["end"] = n + 1.0, n + 1.5
+    plain = sync.apart(plain)
+    same("parentheses become background", [(line["text"], line["backing"]) for line in plain],
+         [("one three", False), ("(two)", True), ("(four)", True)])
+    saved = export.save({"lines": plain, "duration": 9.0, "language": "en"}, folder / "f.txt")
+    same("and are marked in the ttml", [(line["text"], line["backing"]) for line in lyrics.parse(saved)[1]],
+         [("one three", False), ("(two)", True), ("(four)", True)])
+    same("x-bg spans", saved.read_text(encoding="utf-8").count('role="x-bg"'), 2)
+
     timing = {"lines": lines, "duration": 14.0, "language": "en"}
-    for name in ("a.ttml", "b.lrc", "e.vtt", "f.txt"):
+    for name in ("a.ttml", "b.lrc", "e.vtt", "g.lrc"):
         level, original = lyrics.parse(folder / name)
         data = timing if level == "plain" else {**timing, "lines": original}
         saved = export.save(data, folder / name)

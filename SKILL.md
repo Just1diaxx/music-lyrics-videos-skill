@@ -30,7 +30,7 @@ No lyrics given? Ask for them. Do not type a song's lyrics from memory.
    |---|---|
    | word-synced | measured against the audio; moved when early or late as a whole |
    | line-synced | same check, then each word is timed inside its line |
-   | plain | every word is timed from the audio |
+   | plain | every word is timed from the audio, which is heard twice: whole, then closer, a few lines at a time (one to three minutes) |
    | synced for another version of the song | stretched when faster or slower, moved part by part when something was cut, else timed again |
 
    Lyrics that were not word-synced are saved, once timed, in the project folder as `<name>.synced.<format>` (txt and srt become ttml).
@@ -56,7 +56,9 @@ render under a new name.
 - Words come from the user's lyrics, never from what Whisper heard. Point out probable typos; do not fix them silently.
 - Every main word is shown. **Background vocals are hidden only while a main singer is singing.** In any pause, before, between
   or after the main lines, they are shown. The timings of each phrase decide, never its place in the line or in the file.
-  Background vocals are those marked in the file, or in parentheses. `--backing all` shows every one.
+  `--backing all` shows every one.
+- **(Parentheses) in the lyrics are background vocals, and the saved file marks them as such**, never as normal text: a nested
+  `x-bg` span in ttml, a `[bg:...]` row in lrc. A line that is all in parentheses is all background.
 - Words sung by two voices at the same time are shown once. The same words sung again later are shown again.
 - Words the file times in pieces (`Di|cio|tto`) appear piece by piece: di, dicio, diciotto.
 - `***` or `[?]` in the lyrics is often a beep: leave it out and mention it, never guess the word.

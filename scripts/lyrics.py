@@ -79,7 +79,7 @@ def extend(word, text, start, end):
 
 
 def bracketed(words):
-    """Runs of word positions that are in (parentheses): background vocals in formats that cannot mark them."""
+    """Runs of word positions that are in (parentheses): how lyrics without markup write background vocals."""
     runs, depth = [], 0
     if sum(w["text"].count("(") - w["text"].count(")") for w in words):
         return runs   # an unclosed bracket does not say where the backing ends
@@ -99,30 +99,15 @@ def hide_covered_backing(lines, breath=0.25, touch=0.1):
     Singing lasts through gaps up to `breath` s between main words. A phrase is covered when one of its words starts
     during the singing, give or take `touch` s. A last note that only rings into the next line does not count.
     """
-    runs = [[] if line["backing"] else bracketed(line["words"]) for line in lines]
     sung = []
-    main = [w for line, found in zip(lines, runs) if not line["backing"]
-            for i, w in enumerate(line["words"]) if not any(i in run for run in found)]
+    main = [w for line in lines if not line["backing"] for w in line["words"]]
     for start, end in sorted((p["start"], p["end"]) for w in main for p in w.get("parts", [w])):
         if sung and start - sung[-1][1] <= breath:
             sung[-1][1] = max(sung[-1][1], end)
         else:
             sung.append([start, end])
-
-    def covered(words):
-        return any(a - touch < w["start"] < b - touch for w in words for a, b in sung)
-
-    out = []
-    for line, found in zip(lines, runs):
-        if line["backing"]:
-            if not covered(line["words"]):
-                out.append(line)
-            continue
-        gone = {i for run in found if covered([line["words"][i] for i in run]) for i in run}
-        words = [w for i, w in enumerate(line["words"]) if i not in gone]
-        if words:
-            out.append({**line, "text": " ".join(w["text"] for w in words), "words": words})
-    return out
+    return [line for line in lines if not line["backing"] or
+            not any(a - touch < w["start"] < b - touch for w in line["words"] for a, b in sung)]
 
 
 def drop_doubled(lines, together=0.3):
@@ -257,11 +242,34 @@ def join_syllables(chunks):
 
 
 # ---------- LRC, plain or with <mm:ss.xx> word tags ----------
+def tagged_words(row, tags, start):
+    words, open_word = [], False
+    if row[:tags[0].start()].strip():
+        words.append({"text": row[:tags[0].start()].strip(), "start": start, "end": stamp(tags[0])})
+    for i, tag in enumerate(tags):
+        chunk = row[tag.end():tags[i + 1].start() if i + 1 < len(tags) else len(row)]
+        begin, end = stamp(tag), stamp(tags[i + 1]) if i + 1 < len(tags) else None
+        if not chunk.strip():
+            open_word = open_word and not chunk
+            continue
+        if open_word and not chunk[0].isspace():
+            extend(words[-1], chunk.strip(), begin, end)
+        else:
+            words.append({"text": chunk.strip(), "start": begin, "end": end})
+        open_word = not chunk[-1].isspace()
+    return words
+
+
 def parse_lrc(text):
     offset, lines, stops = 0.0, [], []
     for row in text.splitlines():
         meta = META_TAG.match(row)
         if meta:
+            if meta[1].lower() == "bg" and lines:   # background vocals of the line before
+                tags = list(WORD_TAG.finditer(meta[2]))
+                words = tagged_words(meta[2], tags, stamp(tags[0])) if tags else untimed(meta[2])
+                if words:
+                    lines.append(make_line(words, words[0]["start"] if tags else lines[-1]["start"], backing=True))
             if meta[1].lower() == "offset" and re.fullmatch(r"\s*[+-]?\d+\s*", meta[2]):
                 offset = int(meta[2]) / 1000
             continue
@@ -277,23 +285,7 @@ def parse_lrc(text):
             stops += starts
             continue
         for start in starts:
-            words = untimed(plain)
-            if tags and len(starts) == 1:
-                words = []
-                if row[:tags[0].start()].strip():
-                    words.append({"text": row[:tags[0].start()].strip(), "start": start, "end": stamp(tags[0])})
-                open_word = False
-                for i, tag in enumerate(tags):
-                    chunk = row[tag.end():tags[i + 1].start() if i + 1 < len(tags) else len(row)]
-                    begin, end = stamp(tag), stamp(tags[i + 1]) if i + 1 < len(tags) else None
-                    if not chunk.strip():
-                        open_word = open_word and not chunk
-                        continue
-                    if open_word and not chunk[0].isspace():
-                        extend(words[-1], chunk.strip(), begin, end)
-                    else:
-                        words.append({"text": chunk.strip(), "start": begin, "end": end})
-                    open_word = not chunk[-1].isspace()
+            words = tagged_words(row, tags, start) if tags and len(starts) == 1 else untimed(plain)
             lines.append(make_line(words, start))
     lines.sort(key=lambda line: line["start"])
     for i, line in enumerate(lines):  # an empty timed row ends the line before it

@@ -80,7 +80,7 @@ class Theme:
 
     # ---------- phrases ----------
     def build(self, lines, case):
-        groups = []
+        groups, row = [], None
         for line in lines:
             words = []
             for w in line["words"]:
@@ -88,6 +88,11 @@ class Theme:
                 if text:
                     words.append({"text": text, "raw": w["text"], "stages": stages(w, clean if case == "lower" else str), "start": w["start"], "end": w["end"]})
             if not words:
+                continue
+            own = line["backing"] and line.get("row") is not None and line.get("row") == row and len(words) <= 2
+            row = line.get("row")
+            if groups and own and len(self.wrap(groups[-1] + words)) <= self.o["rows"]:
+                groups[-1] += words   # a short ad-lib stays with the line it answers
                 continue
             if groups:
                 last = max(w["start"] for w in groups[-1])

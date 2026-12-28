@@ -69,6 +69,18 @@ class Listener:
         self.language = data["language"]
         return [w for w in data["words"] if norm(w[0])]
 
+    def again(self, start, end, text):
+        """Listen to a short piece once more, with the lines expected there as a hint."""
+        song = hashlib.sha1(self.audio.tobytes()).hexdigest()[:12]
+        ask = hashlib.sha1(f"{self.name}|{self.language}|{start:.2f}|{end:.2f}|{text}".encode()).hexdigest()[:10]
+        file = self.cache / f"again_{song}_{ask}.json"
+        if not file.exists():
+            segments, _ = self.model.transcribe(self.audio[int(start * RATE):int(end * RATE)], language=self.language, word_timestamps=True,
+                                                initial_prompt=text, condition_on_previous_text=False, temperature=0.0)
+            words = [[w.word.strip(), float(w.start) + start, float(w.end) + start] for s in segments for w in s.words]
+            file.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+        return [w for w in json.loads(file.read_text(encoding="utf-8")) if norm(w[0])]
+
     def window(self, start, end):
         """Encoded audio for start..end, cut from 30 s windows that are encoded once and shared. Returns (view, start, frames)."""
         import ctranslate2
@@ -217,26 +229,59 @@ def sure(lines, heard):
     return len(exact(texts, heard, match(texts, heard)))
 
 
-def in_reading_order(lines):
-    """Backing lines become (brackets) inside or after their line, as in plain lyrics."""
-    out = {}
-    for n, line in enumerate(sorted(lines, key=lambda line: line["start"])):
-        out.setdefault(line.get("row", ("own", n)), []).append(line)
-    merged, seen = [], []
-    for group in out.values():
-        group.sort(key=lambda line: (line["backing"], line["start"]))
-        twin = (group[0]["text"].lower(), round(group[0]["start"], 1))   # two voices on one line are timed once
-        if twin in seen:
+def tag_brackets(lines):
+    """(Parentheses) are background vocals: tag them, so apart() turns them into marked background lines."""
+    if any("row" not in line for line in lines):
+        for n, line in enumerate(lines):
+            line["row"] = n
+    for line in lines:
+        runs = [] if line["backing"] else bracketed(line["words"])
+        if sum(map(len, runs)) == len(line["words"]):
+            line["backing"] = True
             continue
-        seen.append(twin)
-        for line in group[1:]:
-            words = line["words"]
-            if not words[0]["text"].startswith("("):
-                words[0]["text"] = "(" + words[0]["text"]
-                words[-1]["text"] += ")"
+        for k, run in enumerate(runs):
+            for i in run:
+                line["words"][i]["phrase"] = f"bracket {k}"
+            last = line["words"][run[-1]]
+            tail = re.search(r"(?<=\))[,.;:]+$", last["text"])
+            if tail and run[0]:   # "traduco (No), yeah": the comma belongs to the main words
+                last["text"] = last["text"][:tail.start()]
+                line["words"][run[0] - 1]["text"] += tail[0]
+
+
+def in_reading_order(lines):
+    """Marked background phrases join their line, tagged, so the main words can be timed first. apart() undoes it."""
+    out = {}
+    for n, line in enumerate(sorted(lines, key=lambda line: line["start"] or 0)):
+        out.setdefault(line.get("row", ("own", n)), []).append(line)
+    merged, seen = [], set()
+    for group in out.values():
+        base = next((line for line in group if not line["backing"]), group[0])
+        twin = (base["text"].lower(), base["start"] and round(base["start"], 1))   # two voices on one line are timed once
+        if base["start"] is not None and twin in seen:
+            continue
+        seen.add(twin)
+        group.sort(key=lambda line: (line["start"] or 0, line["backing"]))
+        for n, line in enumerate(group):
+            if line["backing"] and not base["backing"]:
+                for w in line["words"]:
+                    w["phrase"] = n
         words = [w for line in group for w in line["words"]]
-        merged.append({**group[0], "words": words, "text": " ".join(w["text"] for w in words)})
+        merged.append({**base, "words": words, "text": " ".join(w["text"] for w in words)})
     return merged
+
+
+def apart(lines):
+    out = []
+    for line in lines:
+        phrases = {}
+        for w in line["words"]:
+            phrases.setdefault(w.pop("phrase", None), []).append(w)
+        for phrase, words in phrases.items():
+            keep = line if phrase is None else {k: v for k, v in line.items() if k != "heard"}
+            out.append({**keep, "backing": line["backing"] or phrase is not None, "words": words, "text": " ".join(w["text"] for w in words),
+                        "start": min(w["start"] for w in words), "end": max(w["end"] for w in words)})
+    return sorted(out, key=lambda line: line["start"])
 
 
 def shift(lines, by, slope=0.0):
@@ -270,10 +315,33 @@ def time_lines(lines, listener, heard, duration):
         line["end"] = words[-1]["end"]
 
 
+def listen_closer(lines, listener, heard, duration, size=12.0):
+    """Hear the song again in pieces of a few lines, and keep each piece that confirms more of its lyrics than before."""
+    i, better = 0, list(heard)
+    while i < len(lines):
+        j = i + 1
+        while j < len(lines) and lines[j]["end"] - lines[i]["start"] <= size:
+            j += 1
+        group = lines[i:j]
+        a = max(0.0, group[0]["start"] - 0.6)
+        b = min(duration, group[-1]["end"] + 0.6, a + 28)
+        texts = [w["text"] for line in group for w in line["words"]]
+        new = listener.again(a, b, " ".join(line["text"] for line in group))
+        # the cut edges are unreliable: they stay as they were
+        lo, hi = group[0]["start"] - 0.25, lines[j]["start"] - 0.1 if j < len(lines) else duration
+        new = [w for w in new if lo <= w[1] < hi]
+        old = [w for w in better if lo <= w[1] < hi]
+        score = lambda words: len(exact(texts, words, match(texts, words))) if words else 0
+        if score(new) >= score(old) >= 0.3 * len(texts):   # a hint makes Whisper invent words where nothing was understood
+            better = [w for w in better if not lo <= w[1] < hi] + new
+        i = j
+    return sorted(better, key=lambda w: w[1])
+
+
 def time_plain(lines, listener, heard, duration):
     """Every word, from nothing: heard words are the anchors, known-text alignment fills between them."""
-    # ad-libs in (parentheses) inside a line are sung over or between the main words: they are placed afterwards
-    aside = [{i for run in bracketed(line["words"]) for i in run} for line in lines]
+    # background phrases inside a line are sung over or between the main words: they are placed afterwards
+    aside = [{i for i, w in enumerate(line["words"]) if "phrase" in w} for line in lines]
     aside = [found if len(found) < len(line["words"]) else set() for found, line in zip(aside, lines)]
     main = [[w for i, w in enumerate(line["words"]) if i not in found] for found, line in zip(aside, lines)]
     for line in lines:
@@ -362,8 +430,9 @@ def place_asides(words, found, after, spare):
         limit = words[j]["start"] if j < len(words) else after
         begin = words[i - 1]["end"] if i else max(0.0, limit - sum(sung_length(w["text"]) for w in run))
         step = min(0.35, (limit - begin) / len(run))
-        if step < 0.12 and i:   # no pause to be sung in: it is on top of the main voice
-            begin, step = words[i - 1]["start"], max(0.05, (limit - words[i - 1]["start"]) / len(run))
+        if step < 0.12 and i:   # no pause to be sung in: it follows the word before it, sharing its time
+            step = max(0.05, (limit - words[i - 1]["start"]) / (len(run) + 1))
+            begin = words[i - 1]["start"] + step
         for k, w in enumerate(run):
             w["start"], w["end"] = begin + k * step, begin + (k + 1) * step
         ear = [h for h in spare if (words[i - 1]["start"] if i else begin - 1) < h[1] < limit]
@@ -393,6 +462,7 @@ def sync(level, lines, audio_path, cache, model="small", language=None, offset=N
     heard = listener.heard()
     notes = []
     given = level
+    tag_brackets(lines)
     fit = belongs(lines, heard)
     if fit < 0.06:
         told = (f"only {fit:.0%} of the lyrics were heard in this audio: probably the wrong song or language, or vocals too buried "
@@ -422,7 +492,6 @@ def sync(level, lines, audio_path, cache, model="small", language=None, offset=N
                 notes.append(f"the timings do not fit this audio (drift {drift:+.2f}s per minute): another version of the song")
                 if sure(lines, heard) >= 0.4 * total:
                     level = "plain"
-                    lines = in_reading_order(lines)
                     notes.append("so every word was timed again from the audio")
                 else:
                     notes.append("WARNING: too few words were understood to time them again; the result will be out of sync")
@@ -439,10 +508,13 @@ def sync(level, lines, audio_path, cache, model="small", language=None, offset=N
     if level == "line":
         time_lines(lines, listener, heard, duration)
     elif level == "plain":
+        lines = in_reading_order(lines) if any(line["backing"] for line in lines) or given != "plain" else lines
         time_plain(lines, listener, heard, duration)
+        time_plain(lines, listener, listen_closer(lines, listener, heard, duration), duration)
         weak = [line for line in lines if line["heard"] < 0.34]
         notes.append(f"timed from the audio: {len(lines) - len(weak)} of {len(lines)} lines confirmed by ear")
         notes += [f"CHECK {line['start']:7.2f}s  {line['text']}" for line in weak]
+    lines = apart(lines)
     late = [line["text"] for line in lines if line["start"] > duration]
     if late:
         notes.append(f"WARNING: {len(late)} lines start after the audio ends")
