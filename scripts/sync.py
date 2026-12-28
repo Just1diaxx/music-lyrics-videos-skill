@@ -1,0 +1,450 @@
+"""Time the lyrics against the audio, whatever they came with.
+
+word  the offset is measured against what is heard and corrected when the file is early or late
+line  same check, then the words inside each line are timed
+plain every word is timed from the audio
+"""
+import difflib
+import hashlib
+import json
+import os
+import re
+import statistics
+import subprocess
+import unicodedata
+
+import numpy as np
+
+from lyrics import bracketed
+
+RATE = 16000
+MIN_OFFSET = 0.15   # below this, the lyric file is more precise than the measurement
+
+
+def load_audio(path):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
+                         capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.float32)
+
+
+def norm(word):
+    word = unicodedata.normalize("NFKD", word.lower())
+    return re.sub(r"[^\w]", "", "".join(c for c in word if not unicodedata.combining(c)))
+
+
+# ---------- listening ----------
+class Listener:
+    def __init__(self, audio, model, language, cache):
+        self.audio, self.name, self.language, self.cache = audio, model, language, cache
+        self._model, self._encoded = None, {}
+
+    @property
+    def model(self):
+        if self._model is None:
+            from faster_whisper import WhisperModel
+            try:
+                self._model = WhisperModel(self.name, device="cpu", compute_type="int8", local_files_only=True)
+            except Exception as err:
+                if os.environ.get("LYRICS_ALLOW_DOWNLOAD") != "1":
+                    raise SystemExit(f"Whisper model '{self.name}' is not on this computer. Ask the user, then run again with "
+                                     f"LYRICS_ALLOW_DOWNLOAD=1 (small is about 480 MB).\n{err}")
+                self._model = WhisperModel(self.name, device="cpu", compute_type="int8")
+        return self._model
+
+    def heard(self):
+        """[[word, start, end], ...] recognised in the song. Cached: this is the slow part."""
+        song = hashlib.sha1(self.audio.tobytes()).hexdigest()[:12]
+        self.cache.mkdir(parents=True, exist_ok=True)
+        known = [json.loads(f.read_text(encoding="utf-8")) for f in self.cache.glob(f"heard_{song}_{self.name.replace('/', '-')}_*.json")]
+        data = next((d for d in known if self.language in (None, d["language"])), None)
+        if data is None:
+            import ctranslate2
+            ctranslate2.set_random_seed(1)   # same song, same result
+            segments, info = self.model.transcribe(self.audio, language=self.language, word_timestamps=True,
+                                                   condition_on_previous_text=False, language_detection_segments=4)
+            data = {"language": info.language,
+                    "words": [[w.word.strip(), float(w.start), float(w.end)] for s in segments for w in s.words]}
+            file = self.cache / f"heard_{song}_{self.name.replace('/', '-')}_{info.language}.json"
+            file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.language = data["language"]
+        return [w for w in data["words"] if norm(w[0])]
+
+    def window(self, start, end):
+        """Encoded audio for start..end, cut from 30 s windows that are encoded once and shared. Returns (view, start, frames)."""
+        import ctranslate2
+        k = int(max(0.0, start) // 15)
+        base = k * 15.0 if end <= k * 15 + 30 else max(0.0, start)
+        if base not in self._encoded:
+            clip = self.audio[int(base * RATE):int((base + 30) * RATE)]
+            features = self.model.feature_extractor(np.pad(clip, (0, max(0, 30 * RATE - len(clip)))))[:, :3000]
+            view = self.model.encode(features)
+            if view.device != "cpu":
+                view = view.to_device(ctranslate2.Device.cpu)
+            self._encoded[base] = np.array(view)
+        a, b = int((max(0.0, start) - base) * 50), min(1500, int(np.ceil((end - base) * 50)))
+        return ctranslate2.StorageView.from_array(np.ascontiguousarray(self._encoded[base][:, a:b])), base + a / 50, b - a
+
+    def force(self, words, start, end):
+        """Times for known words sung somewhere in start..end (at most 30 s)."""
+        from faster_whisper.tokenizer import Tokenizer
+        end = min(end, len(self.audio) / RATE)
+        if end - start < 0.1:
+            return None
+        model = self.model
+        view, begin, frames = self.window(start, end)
+        tok = Tokenizer(model.hf_tokenizer, True, task="transcribe", language=self.language)
+        ids = [tok.encode(" " + w) for w in words]
+        found = model.model.align(view, tok.sot_sequence, [[i for w in ids for i in w]], frames * 2, median_filter_width=7)[0]
+        first = {}
+        for token, frame in found.alignments:
+            first.setdefault(token, frame / 50)
+        out, n = [], 0
+        for w in ids:
+            if n not in first:
+                return None
+            out.append((begin + first[n], begin + first.get(n + len(w), frames / 50)))
+            n += len(w)
+        return out
+
+
+# ---------- matching lyric words to heard words ----------
+def match(mine, heard, near=None):
+    """{lyric index: heard index}, in order. Runs of matches beat scattered ones; near = expected times."""
+    a, b = [norm(w) for w in mine], [norm(w[0]) for w in heard]
+    n, m = len(a), len(b)
+    gain = np.zeros((n, m))
+    memo = {}
+    for i in range(n):
+        for j in range(m):
+            if not a[i] or (near and abs(near[i] - heard[j][1]) > 8):
+                continue
+            pair = (a[i], b[j])
+            if pair not in memo:
+                sim = 1.0 if a[i] == b[j] else difflib.SequenceMatcher(None, *pair, autojunk=False).ratio()
+                memo[pair] = sim * (0.4 + min(len(a[i]), 6) / 10) if sim >= 0.6 else 0.0
+            gain[i, j] = memo[pair]
+    best = np.zeros((n + 1, m + 1))
+    run = np.full((n + 1, m + 1), -1e9)   # best score with i and j matched together
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if gain[i - 1, j - 1]:
+                run[i, j] = gain[i - 1, j - 1] + max(best[i - 1, j - 1], run[i - 1, j - 1] + 0.5)
+            best[i, j] = max(best[i - 1, j], best[i, j - 1], run[i, j])
+    pairs, i, j, forced = {}, n, m, False
+    while i and j:
+        if forced or (run[i, j] == best[i, j] and gain[i - 1, j - 1]):
+            pairs[i - 1] = j - 1
+            forced = run[i - 1, j - 1] + 0.5 > best[i - 1, j - 1]
+            i, j = i - 1, j - 1
+        elif best[i - 1, j] == best[i, j]:
+            i -= 1
+        else:
+            j -= 1
+    return pairs
+
+
+def exact(words, heard, pairs):
+    return {i: j for i, j in pairs.items() if norm(words[i]) == norm(heard[j][0])}
+
+
+# ---------- the three levels ----------
+def measure_offset(lines, heard, level):
+    """How late the audio is against the file: (seconds, spread, matches, (slope, start, spread) of the best straight line)."""
+    if level == "word":
+        items = [(w["text"], w["start"]) for line in lines for w in line["words"]]
+    else:
+        items = [(w["text"], line["start"] if k == 0 else None) for line in lines for k, w in enumerate(line["words"])]
+    texts = [t for t, _ in items]
+    pairs = exact(texts, heard, match(texts, heard))
+    diffs = sorted((items[i][1], heard[j][1] - items[i][1]) for i, j in pairs.items() if items[i][1] is not None)
+    if len(diffs) < 5:
+        return 0.0, None, len(diffs), None
+    mid = statistics.median(d for _, d in diffs)
+    spread = statistics.median(abs(d - mid) for _, d in diffs)
+    # an evenly faster or slower version: the median slope between far-apart words
+    t, d = (np.array(x) for x in zip(*diffs))
+    far = len(t) // 3
+    slopes = (d[far:] - d[:-far]) / np.maximum(t[far:] - t[:-far], 1.0)
+    slope = float(np.median(slopes)) if len(t) >= 20 and t[-1] - t[0] > 40 else 0.0
+    base = float(np.median(d - slope * t))
+    return mid, spread, len(diffs), (slope, base, float(np.median(abs(d - slope * t - base))))
+
+
+def fit_sections(lines, heard, level):
+    """An intro, verse or pause cut or added shifts everything after it. Move each part by what is heard around it."""
+    firsts = [(w["text"], w["start"] if level == "word" else (line["start"] if k == 0 else None), n)
+              for n, line in enumerate(lines) for k, w in enumerate(line["words"])]
+    pairs = exact([t for t, _, _ in firsts], heard, match([t for t, _, _ in firsts], heard))
+    points = sorted((firsts[i][1], heard[j][1] - firsts[i][1]) for i, j in pairs.items() if firsts[i][1] is not None)
+    size = 15 if level == "word" else 5
+    if len(points) < 2 * size:
+        return 0
+    t, d = (np.array(x) for x in zip(*points))
+    moves = []
+    for line in lines:
+        k = int(np.searchsorted(t, line["start"]))
+        # what is heard before and after the line: next to a cut, the side that agrees with the line's own words decides
+        sides = [d[max(0, k - size):k], d[k:k + size]]
+        meds = [float(np.median(x)) for x in sides if len(x) >= size // 2]
+        own = d[(t >= line["start"] - 0.01) & (t <= (line["end"] or line["start"]) + 0.01)]
+        near = float(np.median(own)) if len(own) >= (2 if level == "word" else 1) else None
+        best = min(meds, key=lambda m: abs(m - near)) if near is not None else (meds[-1] if meds else 0.0)
+        steady = [np.median(abs(x - m)) < 0.3 for x, m in zip([x for x in sides if len(x) >= size // 2], meds) if m == best]
+        moves.append(best if abs(best) > 0.5 and any(steady) else 0.0)
+    i = 0
+    while i < len(moves):   # neighbours moved alike belong to one part and share one move
+        j = i + 1
+        while j < len(moves) and abs(moves[j] - moves[i]) < 0.4 and (moves[j] != 0) == (moves[i] != 0):
+            j += 1
+        moves[i:j] = [float(np.median(moves[i:j]))] * (j - i)
+        i = j
+    for line, move in zip(lines, moves):
+        if move:
+            shift([line], move)
+    lines.sort(key=lambda line: line["start"])
+    return sum(m != 0 for m in moves)
+
+
+def belongs(lines, heard):
+    """Share of the lyrics heard word for word in runs of two or more. Measured: right song 0.4 to 0.7, wrong song under 0.03."""
+    texts = [w["text"] for line in lines for w in line["words"] if norm(w["text"])]
+    found = exact(texts, heard, match(texts, heard))
+    return sum(found.get(i - 1) == j - 1 or found.get(i + 1) == j + 1 for i, j in found.items()) / max(1, len(texts))
+
+
+def sure(lines, heard):
+    texts = [w["text"] for line in lines for w in line["words"]]
+    return len(exact(texts, heard, match(texts, heard)))
+
+
+def in_reading_order(lines):
+    """Backing lines become (brackets) inside or after their line, as in plain lyrics."""
+    out = {}
+    for n, line in enumerate(sorted(lines, key=lambda line: line["start"])):
+        out.setdefault(line.get("row", ("own", n)), []).append(line)
+    merged, seen = [], []
+    for group in out.values():
+        group.sort(key=lambda line: (line["backing"], line["start"]))
+        twin = (group[0]["text"].lower(), round(group[0]["start"], 1))   # two voices on one line are timed once
+        if twin in seen:
+            continue
+        seen.append(twin)
+        for line in group[1:]:
+            words = line["words"]
+            if not words[0]["text"].startswith("("):
+                words[0]["text"] = "(" + words[0]["text"]
+                words[-1]["text"] += ")"
+        words = [w for line in group for w in line["words"]]
+        merged.append({**group[0], "words": words, "text": " ".join(w["text"] for w in words)})
+    return merged
+
+
+def shift(lines, by, slope=0.0):
+    for line in lines:
+        for item in [line, *line["words"], *(p for w in line["words"] for p in w.get("parts", []))]:
+            for key in ("start", "end"):
+                if item[key] is not None:
+                    item[key] = max(0.0, item[key] * (1 + slope) + by)
+
+
+def time_lines(lines, listener, heard, duration):
+    """Words inside lines whose start is known."""
+    for i, line in enumerate(lines):
+        # no one sings faster than about 24 letters a second: a next line sooner than that is another voice on top
+        fastest = 0.042 * len(line["text"])
+        after = next((x["start"] for x in lines[i + 1:] if x["start"] > line["start"] + max(0.05, fastest)), duration)
+        end = min(line["end"] or after, line["start"] + 28, duration)
+        if not line["end"]:
+            end = min(end, line["start"] + max(2.0, 0.9 * len(line["words"])))
+        words = line["words"]
+        times = listener.force([w["text"] for w in words], line["start"] - 0.1, end + 0.1)
+        weights = np.cumsum([0] + [len(w["text"]) + 1 for w in words]) / sum(len(w["text"]) + 1 for w in words)
+        for k, w in enumerate(words):
+            guess = line["start"] + weights[k] * (end - line["start"])
+            w["start"] = min(max(times[k][0] if times else guess, line["start"]), end)
+        ear = [h for h in heard if line["start"] - 0.2 < h[1] < end]   # words really heard in this line are the surest
+        for k, j in exact([w["text"] for w in words], ear, match([w["text"] for w in words], ear)).items() if ear else ():
+            words[k]["start"] = max(ear[j][1], line["start"])
+        words[0]["start"] = line["start"]
+        close(words, end)
+        line["end"] = words[-1]["end"]
+
+
+def time_plain(lines, listener, heard, duration):
+    """Every word, from nothing: heard words are the anchors, known-text alignment fills between them."""
+    # ad-libs in (parentheses) inside a line are sung over or between the main words: they are placed afterwards
+    aside = [{i for run in bracketed(line["words"]) for i in run} for line in lines]
+    aside = [found if len(found) < len(line["words"]) else set() for found, line in zip(aside, lines)]
+    main = [[w for i, w in enumerate(line["words"]) if i not in found] for found, line in zip(aside, lines)]
+    for line in lines:
+        for w in line["words"]:
+            w.pop("parts", None)   # timings of the file, not of this audio
+    words = [w for group in main for w in group]
+    texts = [w["text"] for w in words]
+    pairs = match(texts, heard)
+    used = set(pairs.values())
+    times = {i: heard[j][1] for i, j in pairs.items()}
+    i = 0
+    while i < len(words):
+        if i in times:
+            i += 1
+            continue
+        j = i
+        while j < len(words) and j not in times:
+            j += 1
+        # keep two known words on each side as context
+        a, b = max(0, i - 2), min(len(words), j + 2)
+        while a < i and a not in times:
+            a += 1
+        lo = times[a] - 0.15 if a < i else 0.0
+        hi = heard[pairs[b - 1]][2] + 0.2 if b - 1 in pairs else (heard[pairs[j]][2] if j in pairs else duration)
+        left = heard[pairs[i - 1]][2] if i - 1 in pairs else 0.0
+        right = times[j] if j < len(words) else duration
+        found = listener.force(texts[a:b], lo, hi) if hi - lo <= 29.5 else None
+        for k in range(i, j):
+            guess = left + (right - left) * (k - i) / (j - i)
+            times[k] = min(max(found[k - a][0] if found else guess, times.get(k - 1, 0.0)), right)
+        i = j
+    n = 0
+    for group in main:  # Whisper starts the first word of a phrase inside the pause before it: pull it to the voice
+        after = times.get(n + 1, duration) if len(group) > 1 else times[n] + 1.0
+        if n in pairs:
+            after = min(after, heard[pairs[n]][2])
+        times[n] = max(times[n], after - 0.16 - 0.06 * len(norm(texts[n])))
+        n += len(group)
+    for i, w in enumerate(words):
+        w["start"] = max(times[i], words[i - 1]["start"] if i else 0.0)
+    unstack(words, duration)
+    for i, w in enumerate(words):
+        after = words[i + 1]["start"] if i + 1 < len(words) else duration
+        w["end"] = min(after, max(sung_length(w["text"]) + w["start"], heard[pairs[i]][2] if i in pairs else 0.0))
+    n = 0
+    for line, group, found in zip(lines, main, aside):
+        line["heard"] = round(sum(k in pairs for k in range(n, n + len(group))) / len(group), 2)
+        n += len(group)
+        place_asides(line["words"], found, words[n]["start"] if n < len(words) else duration, [h for j, h in enumerate(heard) if j not in used])
+        line["start"] = min(w["start"] for w in line["words"])
+        line["end"] = max(w["end"] for w in line["words"])
+
+
+def sung_length(text):
+    return 0.15 + 0.06 * len(norm(text))
+
+
+def unstack(words, duration):
+    """Words given the same moment share the time until the next different one, by length."""
+    i = 0
+    while i < len(words):
+        j = i + 1
+        while j < len(words) and words[j]["start"] - words[j - 1]["start"] < 0.05:
+            j += 1
+        if j - i > 1:
+            begin = words[i]["start"]
+            sizes = [sung_length(w["text"]) for w in words[i:j]]
+            after = words[j]["start"] if j < len(words) else duration
+            k = min(1.0, (after - begin) / sum(sizes))
+            for w, before in zip(words[i:j], np.cumsum([0] + sizes[:-1])):
+                w["start"] = float(begin + before * k)
+        i = j
+
+
+def place_asides(words, found, after, spare):
+    """Time the bracketed runs of a line: where they were heard, else in the pause that follows the word before them."""
+    i = 0
+    while i < len(words):
+        if i not in found:
+            i += 1
+            continue
+        j = i
+        while j < len(words) and j in found:
+            j += 1
+        run = words[i:j]
+        limit = words[j]["start"] if j < len(words) else after
+        begin = words[i - 1]["end"] if i else max(0.0, limit - sum(sung_length(w["text"]) for w in run))
+        step = min(0.35, (limit - begin) / len(run))
+        if step < 0.12 and i:   # no pause to be sung in: it is on top of the main voice
+            begin, step = words[i - 1]["start"], max(0.05, (limit - words[i - 1]["start"]) / len(run))
+        for k, w in enumerate(run):
+            w["start"], w["end"] = begin + k * step, begin + (k + 1) * step
+        ear = [h for h in spare if (words[i - 1]["start"] if i else begin - 1) < h[1] < limit]
+        for k, h in match([w["text"] for w in run], ear).items() if ear else ():
+            if norm(run[k]["text"]) == norm(ear[h][0]):
+                run[k]["start"], run[k]["end"] = ear[h][1], ear[h][2]
+        for a, b in zip(run, run[1:]):
+            b["start"] = max(b["start"], a["start"])
+            a["end"] = min(a["end"], max(a["start"] + 0.05, b["start"]))
+        i = j
+
+
+def close(words, end):
+    """Keep starts in order and end every word where the next begins."""
+    for k, w in enumerate(words):
+        if k:
+            w["start"] = max(w["start"], words[k - 1]["start"])
+    for k, w in enumerate(words):
+        w["end"] = max(w["start"] + 0.05, words[k + 1]["start"] if k + 1 < len(words) else end)
+
+
+def sync(level, lines, audio_path, cache, model="small", language=None, offset=None):
+    """Returns the timing dict that themes draw from."""
+    audio = load_audio(audio_path)
+    duration = len(audio) / RATE
+    listener = Listener(audio, model, language, cache)
+    heard = listener.heard()
+    notes = []
+    given = level
+    fit = belongs(lines, heard)
+    if fit < 0.06:
+        told = (f"only {fit:.0%} of the lyrics were heard in this audio: probably the wrong song or language, or vocals too buried "
+                "to understand. Compare both, then try --language XX or a larger --model")
+        if level == "plain":
+            raise SystemExit(told)
+        notes.append("WARNING: " + told)
+    elif fit < 0.2:
+        notes.append(f"WARNING: only {fit:.0%} of the lyrics were clearly heard; check the timing by ear")
+    if level != "plain":
+        found, spread, count, drift = measure_offset(lines, heard, level)
+        if offset is not None:
+            notes.append(f"offset {offset:+.2f}s set by hand")
+            shift(lines, offset)
+        elif spread is None:
+            notes.append(f"WARNING: only {count} words could be checked against the audio; offset not verified")
+        else:
+            notes.append(f"checked against the audio: offset {found:+.2f}s, spread {spread:.2f}s, {count} words")
+            slope, base, left = drift
+            if abs(slope) * duration > 0.3 and left < 0.15 and left < 0.7 * spread:
+                shift(lines, base, slope)
+                notes.append(f"corrected: this version of the song is {abs(slope):.1%} {'slower' if slope > 0 else 'faster'}; the timings were "
+                             "stretched to fit")
+            elif spread > 0.5:
+                notes.append("the timings do not fit this audio: another version of the song")
+                total = sum(len(line["words"]) for line in lines)
+                notes.append(f"the timings do not fit this audio (drift {drift:+.2f}s per minute): another version of the song")
+                if sure(lines, heard) >= 0.4 * total:
+                    level = "plain"
+                    lines = in_reading_order(lines)
+                    notes.append("so every word was timed again from the audio")
+                else:
+                    notes.append("WARNING: too few words were understood to time them again; the result will be out of sync")
+            elif abs(found) >= MIN_OFFSET:
+                shift(lines, found)
+                notes.append(f"corrected: lyrics moved by {found:+.2f}s")
+            if level != "plain":
+                moved = fit_sections(lines, heard, level)
+                if moved:
+                    rest = measure_offset(lines, heard, level)[0]
+                    if abs(rest) > 0.06:
+                        shift(lines, rest)
+                    notes.append(f"corrected: this version has a part cut or added; {moved} lines were moved to where they are sung")
+    if level == "line":
+        time_lines(lines, listener, heard, duration)
+    elif level == "plain":
+        time_plain(lines, listener, heard, duration)
+        weak = [line for line in lines if line["heard"] < 0.34]
+        notes.append(f"timed from the audio: {len(lines) - len(weak)} of {len(lines)} lines confirmed by ear")
+        notes += [f"CHECK {line['start']:7.2f}s  {line['text']}" for line in weak]
+    late = [line["text"] for line in lines if line["start"] > duration]
+    if late:
+        notes.append(f"WARNING: {len(late)} lines start after the audio ends")
+    return {"level": "word", "source_level": level, "given_level": given, "language": listener.language, "duration": duration,
+            "notes": notes, "lines": lines}

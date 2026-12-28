@@ -1,0 +1,75 @@
+"""Fast checks of the rules every theme relies on. No song, model or internet needed: python scripts/selftest.py"""
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import export  # noqa: E402
+import lyrics  # noqa: E402
+import themes  # noqa: E402
+
+TTML = ('<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>'
+        '<p begin="1s" end="4s"><span begin="1s" end="1.4s">wa</span><span begin="1.6s" end="2s">ter</span> <span begin="2s" end="3s">falls</span>'
+        '<span ttm:role="x-bg"><span begin="1.5s" end="2.5s">(over)</span></span></p>'
+        '<p begin="5s" end="9s"><span begin="5s" end="6s">down</span>'
+        '<span ttm:role="x-bg"><span begin="7s" end="7.5s">(after)</span><span begin="8s" end="8.5s">(again)</span></span></p>'
+        '<p begin="10s" end="11s"><span begin="10s" end="11s">both</span></p><p begin="10s" end="11s"><span begin="10s" end="11s">Both,</span></p>'
+        '<p begin="12s" end="13s"><span begin="12s" end="13s">both</span></p></div></body></tt>')
+FILES = {
+    "a.ttml": (TTML, "word"),
+    "b.lrc": ("[ar:x]\n[00:01.00]<00:01.00>one <00:01.50>two<00:02.00>\n[00:03.00]<00:03.00>three<00:04.00>", "word"),
+    "c.lrc": ("[00:01.00][00:05.00]one two\n[00:03.00]", "line"),
+    "d.srt": ("1\n00:00:01,500 --> 00:00:03,000\n<i>one</i> two\n", "line"),
+    "e.vtt": ("WEBVTT\n\n00:01.000 --> 00:03.000\n<00:01.000>one <00:02.000>two &amp; three\n", "word"),
+    "f.txt": ("[Chorus]\none(two) three\n\n(four)\n", "plain"),
+}
+
+
+def texts(lines):
+    return [line["text"] for line in lines]
+
+
+def main():
+    done = 0
+
+    def same(what, got, want):
+        nonlocal done
+        done += 1
+        if got != want:
+            raise SystemExit(f"FAILED {what}\n  got  {got}\n  want {want}")
+
+    folder = Path(tempfile.mkdtemp())
+    for name, (text, level) in FILES.items():
+        (folder / name).write_text(text, encoding="utf-8")
+        same(f"level of {name}", lyrics.parse(folder / name)[0], level)
+    same("glued brackets", texts(lyrics.parse(folder / "f.txt")[1]), ["one (two) three", "(four)"])
+
+    lines = lyrics.parse(folder / "a.ttml")[1]
+    shown = lyrics.drop_doubled(lyrics.hide_covered_backing(lines))
+    same("backing only in pauses, doubled once, repeats kept", texts(shown), ["water falls", "down", "(after)", "(again)", "both", "both"])
+    same("split word", [p["text"] for p in shown[0]["words"][0]["parts"]], ["wa", "ter"])
+
+    timing = {"lines": lines, "duration": 14.0, "language": "en"}
+    for name in ("a.ttml", "b.lrc", "e.vtt", "f.txt"):
+        level, original = lyrics.parse(folder / name)
+        data = timing if level == "plain" else {**timing, "lines": original}
+        saved = export.save(data, folder / name)
+        moments = lambda ls: sorted((w["text"], round(w["start"], 2)) for line in ls for w in line["words"])
+        same(f"saved copy of {name}", moments(lyrics.parse(saved)[1]), moments(data["lines"]))
+        same(f"{name} untouched", (folder / name).read_text(encoding="utf-8"), FILES[name][0])
+
+    from PIL import Image
+    Image.new("RGB", (300, 500), (200, 60, 60)).save(folder / "cover.png")
+    for name in themes.names():
+        mod = themes.load(name)
+        for variant in mod.VARIANTS:
+            for case in ("lower", "normal"):
+                theme = mod.Theme({"lines": shown, "duration": 14.0}, variant, case, str(folder / "cover.png"), {})
+                same(f"{name} {variant} frame size", theme.frame(theme.key(2.5)).size, (1920, 1080))
+                states = [theme.key(t) for t in (0.5, 1.2, 1.8, 2.5)]
+                same(f"{name} {variant}: nothing, wa, water, water falls look different", len(set(states)), 4)
+    print(f"ok: {done} checks")
+
+
+if __name__ == "__main__":
+    main()
