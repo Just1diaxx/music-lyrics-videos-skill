@@ -47,14 +47,25 @@ If the chosen Whisper version is not installed, the choice is the permission: sa
    - `language:` wrong for these lyrics: pass `--language xx`.
    - "wrong song or language" (plain lyrics stop there, synced ones only get a WARNING): compare the lyrics with the song title before trying anything else.
    - `CHECK 12.72s ...`: a line the audio did not confirm, usually ad-libs or buried voices. When it is clearly wrong (far from its
-     neighbours, several squeezed together), correct it in `out/song.json`; the saved lyrics follow on the next run.
+     neighbours, several squeezed together), correct it in `out/song.json`; the saved lyrics follow on the next run,
+     so run step 2 before giving the file to the user.
 2. **Look.** Same command with `--lyrics out/song.json --theme T --variant V --case C --stills out/sheet.png`, then open the sheet.
    `LOOK` lines name phrases to fix before rendering; `TELL` lines are facts for the user. No phrase cut badly, text readable.
    To try one passage: `--clip 60 75 -o out/clip.mp4`.
-3. **Render.** `python scripts/make_video.py --lyrics out/song.json --audio A --theme T --variant V --case C -o out/song.mp4`
+3. **Offer the user a chance to fix the timing, then wait.** Do this before the first render whenever the script made the word timings. Skip it
+   when the user's own word-synced file was used, or when they already said to go on. In one message:
+   - give the path of the saved word-synced file and the moments that are estimates (the `CHECK` lines);
+   - say they can correct it themselves in a free online TTML tool, https://tool.spicylyrics.org/: **File > Open lyrics** (**Import
+     lyrics** for a file that is not ttml), add the song with the music button at the bottom left, fix the times in **Time**, test the result in
+     **Preview** with the Spicy Lyrics theme (the video keeps the theme they chose), then **File > Save TTML**;
+   - ask: continue with my timing, or wait for your corrected ttml?
+
+   When they bring a corrected file, time it with `--sync --offset 0`, which keeps their times exactly as they are, and use the new
+   `out/song.json` from there on. Romanized video: write the sheet again with `--roman-sheet`; rows that did not change stay filled in.
+4. **Render.** `python scripts/make_video.py --lyrics out/song.json --audio A --theme T --variant V --case C -o out/song.mp4`
    About a minute per three minutes of song; run it in the background. Several variants share one timing file (three at a time at most).
    It checks size, length and sound by itself.
-4. **Pull three or four frames** with ffmpeg at sung moments and look at them before handing over.
+5. **Pull three or four frames** with ffmpeg at sung moments and look at them before handing over.
 
 Deliver the path, the length, how the timing was made, and which lines are estimates. After feedback, change options or the timing file and
 render under a new name.

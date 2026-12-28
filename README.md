@@ -21,6 +21,7 @@ Lyrics formats: `.ttml`, `.lrc` (also with word tags), `.srt`, `.vtt`, `.txt`.
 - Notices when the lyrics belong to another song.
 - Hides background vocals while a main singer is singing, shows doubled lines once, builds up words timed in syllables.
 - Shows lyrics in other alphabets as written or romanized, as you choose. The timing always uses the original script.
+- Lets you fix the timing before the video is made, for example in the free [Spicy Lyrics TTML tool](https://tool.spicylyrics.org/).
 - Reports what deserves a look before rendering, and checks the finished file.
 
 Mumbled ad-libs and voices buried in the music are estimates: the report lists those lines, so give them a listen.
