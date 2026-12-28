@@ -29,7 +29,7 @@ Mumbled ad-libs and voices buried in the music are estimates: the report lists t
 ## Themes
 | Theme | Variants |
 |---|---|
-| `brat` | `black`, `white`, `green`, `image` (needs a picture) |
+| `brat` | `black`, `white`, `green`, `image (needs the cover)` |
 | `spicy` | `spring` (needs the cover) |
 
 `spicy` is a Python rewrite of the look of [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) by Spikerko: all credit for the design goes there. Its moving background follows [Kawarp](https://github.com/better-lyrics/kawarp) (MIT), its springs [spr](https://github.com/Fraktality/spr) (MIT). The text is set in [Inter](https://github.com/rsms/inter) (SIL OFL 1.1, included in `assets/inter`), not in the font of the original.
