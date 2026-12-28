@@ -6,7 +6,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 W, H = 1920, 1080
-VARIANTS = ["black", "white", "image"]
+VARIANTS = ["black", "white", "green", "image"]
+PLAIN = {"black": (0, 0, 0), "white": (255, 255, 255), "green": (138, 206, 0)}   # green: #8ACE00, the album cover
 OPTIONS = {
     "font": "",            # another .ttf/.otf, needed for scripts Arial does not cover
     "size": 150,           # font size in px at 1080p
@@ -50,7 +51,7 @@ def stages(word, tidy):
 class Theme:
     def __init__(self, timing, variant, case, image, options):
         self.o = {**OPTIONS, **options}
-        self.color = (0, 0, 0) if variant == "white" else (255, 255, 255)
+        self.color = (0, 0, 0) if variant in ("white", "green") else (255, 255, 255)
         self.duration = timing["duration"]
         self.scale = 4     # glyphs are drawn larger, then reduced, so the squeeze stays clean
         path = self.o["font"] or next((f for f in FONTS if Path(f).exists()), None)
@@ -74,7 +75,7 @@ class Theme:
                 raise ValueError("the brat 'image' variant needs --image (png, jpg, webp...)")
             self.background = self.cover(image)
         else:
-            self.background = Image.new("RGB", (W, H), (0, 0, 0) if variant == "black" else (255, 255, 255))
+            self.background = Image.new("RGB", (W, H), PLAIN[variant])
         self.cards = self.build(timing["lines"], case)
         self.missing = self.uncovered()
 

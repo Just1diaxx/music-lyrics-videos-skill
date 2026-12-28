@@ -1,6 +1,6 @@
 ---
 name: music-lyrics-videos
-description: Turns a song (mp3 or other audio) and its lyrics (word-synced, line-synced or plain text; ttml, lrc, srt, vtt, txt, or pasted in chat) into a full 1920x1080 lyrics video, in a choice of themes such as brat. Times unsynced lyrics from the audio, checks synced ones against it, and can show other alphabets romanized. Use when the user wants a lyrics or lyric video, a brat-style lyrics video, karaoke-like text for a song, or wants lyrics synced or timed to an audio file.
+description: Turns a song (mp3 or other audio) and its lyrics (word-synced, line-synced or plain text; ttml, lrc, srt, vtt, txt, or pasted in chat) into a full 1920x1080 lyrics video, in a choice of themes such as brat or spicy (Spicy Lyrics / Apple Music style). Times unsynced lyrics from the audio, checks synced ones against it, and can show other alphabets romanized. Use when the user wants a lyrics or lyric video, a brat-style or Spicy Lyrics-style lyrics video, karaoke-like text for a song, or wants lyrics synced or timed to an audio file.
 ---
 
 # Music lyrics videos
@@ -17,7 +17,7 @@ Needed: the audio, the lyrics, a theme. Look in the user's folder first. Ask onl
 - **Whisper version**: run `python scripts/make_video.py --models` and offer that list, with what is installed and the download size of the
   rest. Suggest `small` for clear singing in a widely spoken language, `turbo` or larger for Japanese, Korean, Chinese, synthetic or buried
   voices. Skip the question when the song is already timed (`out/song.json`). No preference: use an installed one.
-- **case**: `lower` (all lowercase) or `normal` (as written).
+- **case**: `lower` (all lowercase) or `normal` (as written). Do not ask with spicy: as written, unless the user asks for lowercase.
 - **alphabet**: only when the lyrics are not in Latin letters: as written, or romanized. Lyrics that are already romanized stay as they are:
   do not ask, and never turn them back into the original script on screen.
 - **image**: only when the variant needs one. Without `--image`, the cover inside the audio file is used; ask only if there is none.
@@ -63,7 +63,7 @@ If the chosen Whisper version is not installed, the choice is the permission: sa
    When they bring a corrected file, time it with `--sync --offset 0`, which keeps their times exactly as they are, and use the new
    `out/song.json` from there on. Romanized video: write the sheet again with `--roman-sheet`; rows that did not change stay filled in.
 4. **Render.** `python scripts/make_video.py --lyrics out/song.json --audio A --theme T --variant V --case C -o out/song.mp4`
-   About a minute per three minutes of song; run it in the background. Several variants share one timing file (three at a time at most).
+   About a minute per three minutes of song with brat, five or more with spicy; run it in the background. Several variants share one timing file (three at a time at most).
    It checks size, length and sound by itself.
 5. **Pull three or four frames** with ffmpeg at sung moments and look at them before handing over.
 
@@ -87,6 +87,8 @@ render under a new name.
   copy or its `.synced` file as the user's lyrics.
 
 ## Rules
+**spicy is the exception: it shows a word-synced ttml exactly as the Spicy Lyrics renderer would.** Every line, voice, `***`, order and time stays
+as the file has it; the rules below about background vocals, doubled words and beeps are for the other themes. Pass it the ttml itself.
 - Words come from the user's lyrics, never from what Whisper heard. Point out probable typos; do not fix them silently.
 - Every main word is shown. **Background vocals are hidden only while a main singer is singing.** In any pause, before, between
   or after the main lines, they are shown. The timings of each phrase decide, never its place in the line or in the file.
@@ -101,6 +103,7 @@ render under a new name.
 
 ## Themes
 Each theme is one file in `scripts/themes/` with its own look. The rules above hold for all; the look of one never applies to another.
-- **brat** (`black`, `white`, `image`): see `references/theme_brat.md`.
+- **brat** (`black`, `white`, `green`, `image`): see `references/theme_brat.md`.
+- **spicy** (`spring`): scrolling lyrics next to the cover, as in Spicy Lyrics. See `references/theme_spicy.md`; read it before the first render.
 
 To add a theme, read `references/new_theme.md`. After any change to the scripts, run `python scripts/selftest.py`.

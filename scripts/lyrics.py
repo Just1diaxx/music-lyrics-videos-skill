@@ -2,6 +2,7 @@
 
 parse(path) -> (level, lines)   level is "word", "line" or "plain"
 line = {"text", "start", "end", "backing", "words": [{"text", "start", "end"}]}   (times in seconds or None)
+"right": True marks the second singer of a duet, when the file says who sings (ttml).
 A word timed in pieces (Di|cio|tto) also has "parts": [{"text", "start", "end"}], which join to its text.
 """
 import html
@@ -203,8 +204,9 @@ def attr(node, name):
 
 
 def parse_ttml(text):
-    lines = []
-    for row, p in enumerate(n for n in ET.fromstring(text.encode("utf-8")).iter() if local(n.tag) == "p"):
+    lines, root = [], ET.fromstring(text.encode("utf-8"))
+    shared = next((attr(n, "agent") for n in root.iter() if local(n.tag) == "body"), None)
+    for row, p in enumerate(n for n in root.iter() if local(n.tag) == "p"):
         main, backing = [], []   # (text, start, end); spans that touch without a space are syllables of one word
 
         def walk(node, sink):
@@ -241,6 +243,8 @@ def parse_ttml(text):
             lines.append(make_line(words, words[0]["start"] if timed else begin,
                                    max(w["end"] for w in words) if timed else end, is_backing))
             lines[-1]["row"] = row   # which <p> it came from
+            if (attr(p, "agent") or shared) in ("v2", "v2000"):   # the ids Apple Music gives a second singer
+                lines[-1]["right"] = True
     return lines
 
 

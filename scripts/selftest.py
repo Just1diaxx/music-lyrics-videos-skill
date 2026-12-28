@@ -121,6 +121,44 @@ def main():
                 same(f"{name} {variant} frame size", theme.frame(theme.key(2.5)).size, (1920, 1080))
                 states = [theme.key(t) for t in (0.5, 1.2, 1.8, 2.5)]
                 same(f"{name} {variant}: nothing, wa, water, water falls look different", len(set(states)), 4)
+
+    # spicy: who sings, pauses, held words, and the same picture whichever frame is drawn first
+    (folder / "duet.ttml").write_text(TTML.replace('<p begin="5s"', '<p ttm:agent="v2" begin="5s"'), encoding="utf-8")
+    duet = lyrics.parse(folder / "duet.ttml")[1]
+    same("second singer", texts([line for line in duet if line.get("right")]), ["down", "(after)", "(again)"])
+    mod, song = themes.load("spicy"), {"duration": 24.0, "title": "Song", "artist": "Someone"}
+    late = [{"text": "late", "start": 20.0, "end": 22.0, "backing": False, "words": [piece("late", 20.0, 22.0)]}]
+    build = lambda: mod.Theme({**song, "lines": duet + late}, "spring", "lower", str(folder / "cover.png"), {})
+    one, two = build(), build()
+    same("dots in a long pause", [(line["start"], line["end"]) for line in one.lines if line["dots"]], [(13.0, 20.0)])
+    same("background vocals have a row without parentheses", [line["text"] for line in one.lines if line["backing"]], ["over", "after", "again"])
+    same("the second singer is on the right", [line["words"][0]["x"] > 1300 for line in one.lines if not line["dots"]][:5], [False, False, True, True, True])
+    same("held words move by letter", [len(w["letters"]) for w in one.lines[-1]["words"]], [4])
+    for t in (21.0, 16.0, 7.2, 2.5):
+        one.frame(one.key(t))
+    same("frames do not depend on the order", one.frame(one.key(7.2)).tobytes() == two.frame(two.key(7.2)).tobytes(), True)
+    exact = ('<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata><ttm:agent xml:id="v1"/>'
+             '<ttm:agent xml:id="v2"/><songwriters><songwriter>Some One</songwriter></songwriters></metadata></head><body><div>'
+             '<p begin="1s" end="2s" ttm:agent="v1"><span begin="1s" end="2s">Same</span></p>'
+             '<p begin="1s" end="2s" ttm:agent="v2"><span begin="1s" end="2s">Same</span></p>'
+             '<p begin="3s" end="4s"><span begin="3s" end="3.5s">(Wa</span><span begin="3.5s" end="4s">ter)</span> <span begin="4s" end="4.2s">***</span>'
+             '<span ttm:role="x-bg"><span begin="3.2s" end="5s">(Oh)</span></span></p></div></body></tt>')
+    (folder / "exact.ttml").write_text(exact, encoding="utf-8")
+    found = mod.read(folder / "exact.ttml")
+    drawn = mod.Theme({**song, **found}, "spring", "normal", str(folder / "cover.png"), {}).lines
+    same("spicy shows the ttml untouched", [(line["text"], line["start"], line["end"]) for line in drawn],
+         [("Same", 1.0, 2.0), ("Same", 1.0, 2.0), ("(Water) ***", 3.0, 5.0), ("Oh", 3.2, 5.0)])
+    same("both voices, one on each side", [line["words"][0]["x"] > 1300 for line in drawn], [False, True, False, False])
+    same("spicy uses the font it comes with", one.fonts[0].getname()[0], "Inter")
+    same("Inter takes the room of the original font", round(one.advance("one two three four"), 2), 8.29)
+    same("songwriters", found["writers"], ["Some One"])
+    (folder / "rows.ttml").write_text('<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="2s">one two</p></div></body></tt>', encoding="utf-8")
+    same("a line-timed ttml still needs timing", mod.read(folder / "rows.ttml"), None)
+    try:
+        mod.Theme({**song, "lines": late}, "spring", "lower", None, {})
+        same("spicy without a cover refused", True, False)
+    except ValueError:
+        done += 1
     print(f"ok: {done} checks")
 
 

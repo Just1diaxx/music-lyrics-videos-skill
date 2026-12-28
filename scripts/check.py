@@ -19,8 +19,9 @@ def report(theme, lines, hidden, source_level):
             out.append(f"LOOK {label}: the last word appears as the phrase leaves")
     if getattr(theme, "missing", None):
         out.append(f"LOOK the font has no glyph for: {' '.join(theme.missing)} (use --set font=PATH)")
+    out += getattr(theme, "notes", [])
     blanks = [f"{w['start']:.1f}s" for line in lines for w in line["words"] if lyrics.UNKNOWN.search(w["text"])]
-    if blanks:
+    if blanks and not getattr(theme, "exact", False):
         out.append(f"TELL censored or unknown words, left out, or shown as far as written: {', '.join(blanks)}")
     starts = sorted((line["start"], line["end"]) for line in lines)
     gaps, at = [], 0.0
