@@ -1,9 +1,11 @@
 """Lyrics plus a song to a finished 1920x1080 lyrics video.
 
-  python make_video.py --themes                                            list themes, variants and options
-  python make_video.py --lyrics L --audio A --sync -o out/song.json        time the lyrics only
+  python make_video.py --themes                                    list themes, variants and options
+  python make_video.py --models | --install-model NAME             list the Whisper versions, install one
+  python make_video.py --lyrics L --audio A --sync [--model M] -o out/song.json    time the lyrics only
+  python make_video.py --lyrics out/song.json --audio A --roman-sheet out/roman.txt    non-Latin lyrics: rows to romanize
   python make_video.py --lyrics out/song.json --audio A --theme T --stills sheet.png
-  python make_video.py --lyrics out/song.json --audio A --theme T [--variant V] [--case lower|normal] [--image I] -o out/song.mp4
+  python make_video.py --lyrics out/song.json --audio A --theme T [--variant V] [--case lower|normal] [--image I] [--roman out/roman.txt] -o out/song.mp4
 
 --lyrics takes ttml, lrc, srt, vtt, txt or a timing .json written by --sync (used as is, so it can be corrected by hand).
 """
@@ -20,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
 import export  # noqa: E402
 import lyrics  # noqa: E402
+import models  # noqa: E402
+import roman  # noqa: E402
 import sync  # noqa: E402
 import themes  # noqa: E402
 
@@ -108,17 +112,20 @@ def render(theme, audio, begin, end, fps, out):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lyrics")
     ap.add_argument("--audio")
     ap.add_argument("-o", "--out")
-    ap.add_argument("--themes", action="store_true")
+    ap.add_argument("--themes", action="store_true", help="list themes, variants and options")
     ap.add_argument("--theme", choices=themes.names())
     ap.add_argument("--variant")
     ap.add_argument("--case", choices=["lower", "normal"], default="normal")
     ap.add_argument("--image")
     ap.add_argument("--backing", choices=["free", "all"], default="free",
                     help="lyrics the file marks as background: only while no main singer is singing (default), or all")
+    ap.add_argument("--roman-sheet", metavar="TXT", help="write the phrases to romanize and stop")
+    ap.add_argument("--roman", metavar="TXT", help="show the lyrics in Latin letters, as filled in this sheet")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--sync", action="store_true", help="write the timing json and stop")
     ap.add_argument("--stills", metavar="PNG", help="contact sheet instead of a video")
@@ -127,9 +134,17 @@ def main():
     ap.add_argument("--resync", action="store_true", help="ignore the timings in the file")
     ap.add_argument("--offset", type=float, help="seconds to move synced lyrics by, instead of the measured value")
     ap.add_argument("--language", help="two letters; detected when missing")
-    ap.add_argument("--model", default="small", help="Whisper model")
+    ap.add_argument("--model", default="small", help="Whisper version that listens to the song (see --models)")
+    ap.add_argument("--models", action="store_true", help="list the Whisper versions and which are installed")
+    ap.add_argument("--install-model", metavar="NAME", help="download a Whisper version")
     args = ap.parse_args()
 
+    if args.models:
+        print("\n".join(models.listing()))
+        return
+    if args.install_model:
+        print(models.install(args.install_model))
+        return
     if args.themes:
         for name in themes.names():
             mod = themes.load(name)
@@ -138,14 +153,22 @@ def main():
         return
     if not args.lyrics or not args.audio:
         ap.error("--lyrics and --audio are needed")
-    if not args.sync and not args.theme:
+    if args.roman_sheet and Path(args.lyrics).suffix.lower() != ".json":
+        ap.error("--roman-sheet needs the timing .json written by --sync")
+    if not (args.sync or args.roman_sheet or args.theme):
         ap.error(f"choose a --theme: {', '.join(themes.names())}")
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             ap.error(f"{tool} is not installed or not on PATH")
-    for path in filter(None, [args.lyrics, args.audio, args.image]):
+    for path in filter(None, [args.lyrics, args.audio, args.image, args.roman]):
         if not Path(path).exists():
             ap.error(f"file not found: {path}")
+    if Path(args.lyrics).suffix.lower() != ".json":
+        models.require(args.model)
+    if args.roman_sheet:
+        left = roman.sheet(get_timing(args, None)["lines"], args.roman_sheet)
+        print(f"{left} rows to fill in ->", args.roman_sheet)
+        return
     if not args.sync:
         mod = themes.load(args.theme)
         variant = args.variant or mod.VARIANTS[0]
@@ -166,15 +189,22 @@ def main():
         head = json.dumps({k: v for k, v in timing.items() if k != "lines"}, ensure_ascii=False, indent=1)
         out.write_text(head[:-2] + ',\n "lines": [\n' + rows + "\n]}\n", encoding="utf-8")
         print("timing ->", out)
+        if roman.needed(timing["lines"]):
+            print("ASK these lyrics are not in Latin letters: show them as written, or romanized (--roman-sheet)?")
         return
 
+    if args.roman:
+        try:
+            timing["lines"] = roman.apply(timing["lines"], args.roman)
+        except ValueError as err:
+            raise SystemExit(str(err))
     everything = len(timing["lines"])
     if args.backing == "free":
         timing["lines"] = lyrics.hide_covered_backing(timing["lines"])
     hidden = everything - len(timing["lines"])
     timing["lines"] = lyrics.drop_doubled(timing["lines"])
     try:
-        theme = mod.Theme(timing, variant, args.case, args.image, options(args.set, mod.OPTIONS))
+        theme = mod.Theme({**timing, "lines": lyrics.drop_unknown(timing["lines"])}, variant, args.case, args.image, options(args.set, mod.OPTIONS))
     except ValueError as err:
         raise SystemExit(str(err))
     print("\n".join(check.report(theme, timing["lines"], hidden, timing["source_level"]) or ["report: nothing to look at"]))

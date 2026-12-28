@@ -1,4 +1,4 @@
-"""brat: one justified block of narrow, slightly soft text. Words cut in when they are sung, nothing else moves."""
+"""One justified block of narrow, slightly soft text. Words cut in when they are sung, nothing else moves."""
 import re
 from pathlib import Path
 
@@ -23,7 +23,7 @@ MIN_SPACE, SPACE = 0.09, 0.2
 FONTS = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
          "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"]
 
-FALLBACK = ["C:/Windows/Fonts/YuGothR.ttc", "C:/Windows/Fonts/malgun.ttf", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/LeelawUI.ttf",
+FALLBACK = ["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/YuGothR.ttc", "C:/Windows/Fonts/malgun.ttf", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/LeelawUI.ttf",
             "C:/Windows/Fonts/Nirmala.ttc", "C:/Windows/Fonts/Nirmala.ttf", "/System/Library/Fonts/PingFang.ttc",
             "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
@@ -86,7 +86,8 @@ class Theme:
             for w in line["words"]:
                 text = clean(w["text"]) if case == "lower" else w["text"]
                 if text:
-                    words.append({"text": text, "raw": w["text"], "stages": stages(w, clean if case == "lower" else str), "start": w["start"], "end": w["end"]})
+                    words.append({"text": text, "raw": w["text"], "stages": stages(w, clean if case == "lower" else str), "start": w["start"], "end": w["end"],
+                                  "joined": w.get("joined", False)})
             if not words:
                 continue
             own = line["backing"] and line.get("row") is not None and line.get("row") == row and len(words) <= 2
@@ -120,6 +121,7 @@ class Theme:
                 continue
             pause = min(max(0.0, words[i]["start"] - words[i - 1]["end"]), 0.6)
             score = pause * 2 + (0.5 if re.search(r"[,.;:!?)]$", words[i - 1]["raw"]) else 0) - abs(i / len(words) - 0.5) * 2.2
+            score -= 1.5 * words[i]["joined"]
             if best is None or score > best[0]:
                 best = (score, i)
         return [words] if best is None else self.split(words[:best[1]]) + self.split(words[best[1]:])

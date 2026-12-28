@@ -15,6 +15,7 @@ LINE_TAG = re.compile(r"\s*\[" + STAMP + r"\]")
 WORD_TAG = re.compile(r"[<\[]" + STAMP + r"[>\]]")
 META_TAG = re.compile(r"\s*\[([a-zA-Z#]+):(.*)\]\s*$")
 SECTION = re.compile(r"\s*\[[^\]]*\]\s*$|\s*\((?:chorus|verse|bridge|intro|outro|hook|refrain)[^)]*\)\s*$", re.I)
+UNKNOWN = re.compile(r"\*{2,}|\[\?\]|_{2,}")
 CUE = re.compile(r"((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)")
 
 
@@ -28,8 +29,16 @@ COMMON = {   # frequent words that set a language apart from its neighbours
 }
 
 
+SCRIPTS = {"ja": "[\u3040-\u30ff]", "ko": "[\uac00-\ud7a3]", "th": "[\u0e00-\u0e7f]", "el": "[\u0370-\u03ff]", "he": "[\u0590-\u05ff]",
+           "zh": "[\u4e00-\u9fff]"}   # alphabets that name their language; kana comes before the Chinese characters it is mixed with
+
+
 def guess_language(lines):
-    """Two letters when the words clearly point to one language, else None."""
+    """Two letters when the alphabet or the words clearly point to one language, else None."""
+    text = "".join(line["text"] for line in lines)
+    for lang, letters in SCRIPTS.items():
+        if len(re.findall(letters, text)) >= 0.15 * sum(c.isalpha() for c in text) > 0:
+            return lang
     words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", " ".join(line["text"] for line in lines).lower().replace("’", "'"))
     score = sorted(((sum(w in set(common.split()) for w in words), lang) for lang, common in COMMON.items()), reverse=True)
     return score[0][1] if score[0][0] >= 8 and score[0][0] >= 1.3 * score[1][0] else None
@@ -129,6 +138,16 @@ def drop_doubled(lines, together=0.3):
     return [line for line in lines if any(line is k for k in kept)]
 
 
+def drop_unknown(lines):
+    """Leave out *** , [?] and ___ : a beep or a word nobody understood. A partly censored word (f***) stays."""
+    out = []
+    for line in lines:
+        words = [w for w in line["words"] if re.search(r"\w", w["text"].replace("_", "")) or not UNKNOWN.search(w["text"])]
+        if words:
+            out.append({**line, "words": words, "text": " ".join(w["text"] for w in words)})
+    return out
+
+
 def space_brackets(text):
     """"forte(Forte)" is two words."""
     return re.sub(r"(?<=[^\s(])(?=\()|(?<=\))(?=\w)", " ", text)
@@ -140,7 +159,7 @@ def untimed(text):
 
 
 def parse(path):
-    text = read_text(path)
+    text = read_text(path).replace("（", "(").replace("）", ")")   # the wide brackets of Asian keyboards
     suffix = Path(path).suffix.lower()
     if suffix == ".json":
         data = json.loads(text)

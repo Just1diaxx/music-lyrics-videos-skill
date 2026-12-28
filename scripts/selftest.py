@@ -6,6 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export  # noqa: E402
 import lyrics  # noqa: E402
+import models  # noqa: E402
+import roman  # noqa: E402
 import sync  # noqa: E402
 import themes  # noqa: E402
 
@@ -72,6 +74,42 @@ def main():
         moments = lambda ls: sorted((w["text"], round(w["start"], 2)) for line in ls for w in line["words"])
         same(f"saved copy of {name}", moments(lyrics.parse(saved)[1]), moments(data["lines"]))
         same(f"{name} untouched", (folder / name).read_text(encoding="utf-8"), FILES[name][0])
+
+    piece = lambda text, start, end: {"text": text, "start": start, "end": end}
+    name = {**piece("君の", 1.0, 2.0), "parts": [piece("君", 1.0, 1.6), piece("の", 1.6, 2.0)]}
+    asian = [{"text": "君の 名前は baby", "start": 1.0, "end": 5.0, "backing": False, "words": [name, piece("名前は", 2.0, 4.0), piece("baby", 4.0, 5.0)]},
+             {"text": "hey", "start": 6.0, "end": 7.0, "backing": True, "words": [piece("hey", 6.0, 7.0)]}]
+    same("language by alphabet", [lyrics.guess_language([{"text": t}]) for t in ("君の名前", "사랑해 baby", "我愛你")], ["ja", "ko", "zh"])
+    same("only non-Latin lyrics can be romanized", [roman.needed(asian), roman.needed(asian[1:]), roman.needed([{"text": "perché, kimi nō"}])],
+         [True, False, False])
+    page = folder / "roman.txt"
+    same("rows to fill", roman.sheet(asian, page), 1)
+    row = "君|の| 名前は| baby => "
+    same("sheet row", page.read_text(encoding="utf-8").splitlines()[1], row + "?|?| ?| baby")
+    for bad in ("?|?| ?| baby", "kimi no| namae wa| baby", "kimi|の| namae wa| baby"):
+        page.write_text(row + bad, encoding="utf-8")
+        try:
+            roman.apply(asian, page)
+            same("bad sheet refused", bad, None)
+        except ValueError:
+            done += 1
+    page.write_text(row + "kimi| no| namae wa| baby\n", encoding="utf-8")
+    same("filled rows are kept", roman.sheet(asian, page), 0)
+    latin = roman.apply(asian, page)
+    same("romanized", texts(latin), ["kimi no namae wa baby", "hey"])
+    same("romanized times", [round(w["start"], 2) for w in latin[0]["words"]], [1.0, 1.6, 2.0, 3.43, 4.0])
+    same("words of one original word are marked", [w.get("joined", False) for w in latin[0]["words"]], [False, False, False, True, False])
+    page.write_text(row + "kimi|no| namae wa| baby", encoding="utf-8")
+    same("pieces of one word stay together", [p["text"] for p in roman.apply(asian, page)[0]["words"][0]["parts"]], ["kimi", "no"])
+
+    (folder / "wide.txt").write_text("君の 名前（ねえ）", encoding="utf-8")
+    same("wide brackets", texts(lyrics.parse(folder / "wide.txt")[1]), ["君の 名前 (ねえ)"])
+    beeps = [{"text": "", "words": [{"text": t} for t in ("so", "***", "f***", "[?]")]}, {"text": "", "words": [{"text": "***"}]}]
+    same("beeps left out", texts(lyrics.drop_unknown(beeps)), ["so f***"])
+    ear = [["キ", 1.0, 1.2], ["ミ", 1.2, 1.4], ["の", 1.4, 1.6], ["作", 1.7, 1.8], ["名", 2.0, 2.2], ["前", 2.2, 2.4]]
+    same("Japanese heard by character", sync.regroup(["きみの", "名前"], ear), [["きみの", 1.0, 1.6], ["作", 1.7, 1.8], ["名前", 2.0, 2.4]])
+    from faster_whisper.utils import available_models
+    same("every Whisper version offered exists", [m for m in models.MODELS if m not in available_models()], [])
 
     from PIL import Image
     Image.new("RGB", (300, 500), (200, 60, 60)).save(folder / "cover.png")

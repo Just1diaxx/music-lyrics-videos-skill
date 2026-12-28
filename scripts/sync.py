@@ -7,7 +7,6 @@ plain every word is timed from the audio
 import difflib
 import hashlib
 import json
-import os
 import re
 import statistics
 import subprocess
@@ -15,6 +14,7 @@ import unicodedata
 
 import numpy as np
 
+import models
 from lyrics import bracketed
 
 RATE = 16000
@@ -32,6 +32,42 @@ def norm(word):
     return re.sub(r"[^\w]", "", "".join(c for c in word if not unicodedata.combining(c)))
 
 
+# ---------- languages written without spaces ----------
+DENSE = {"ja", "zh", "yue", "th", "lo", "km", "my"}   # Whisper hears these a character or two at a time, not in words
+
+
+def letters(text):
+    """Length of a word in Latin letters: one Asian character is sung for longer than one letter."""
+    return sum(3.5 if "\u4e00" <= c <= "\u9fff" else 2 if "\u3040" <= c <= "\u30ff" else 1 for c in norm(text))
+
+
+def regroup(texts, heard):
+    """Join what was heard in single characters into the words of the lyrics, wherever most of a word was heard."""
+    def signs(text):   # both kinds of kana are the same sound
+        return [chr(ord(c) - 0x60) if "\u30a1" <= c <= "\u30f6" else c for c in norm(text)]
+
+    mine = [(c, n) for n, text in enumerate(texts) for c in signs(text)]
+    ear = []
+    for k, (text, start, end) in enumerate(heard):
+        chars = signs(text)
+        ear += [(c, start + (end - start) * i / len(chars), start + (end - start) * (i + 1) / len(chars), k) for i, c in enumerate(chars)]
+    pairs = match([c for c, _ in mine], ear)
+    where = {}
+    for i, (_, n) in enumerate(mine):
+        where.setdefault(n, []).append(ear[pairs[i]] if i in pairs else None)
+    out, used = [], set()
+    for n, spots in where.items():
+        hit = [s for s in spots if s]
+        first = next((i for i, s in enumerate(spots) if s), 0)
+        if len(hit) < 0.6 * len(spots) or first > len(spots) / 3 or hit[-1][2] - hit[0][1] > 1.5 + 0.5 * len(spots):
+            continue
+        start = max(hit[0][1], hit[0][2] - 0.4)       # a first character often begins inside the pause before it
+        start -= first * min(0.15, (hit[-1][2] - start) / len(spots))
+        out.append([texts[n], max(0.0, start), hit[-1][2]])
+        used |= {s[3] for s in hit}
+    return sorted(out + [w for k, w in enumerate(heard) if k not in used], key=lambda w: w[1])
+
+
 # ---------- listening ----------
 class Listener:
     def __init__(self, audio, model, language, cache):
@@ -42,13 +78,8 @@ class Listener:
     def model(self):
         if self._model is None:
             from faster_whisper import WhisperModel
-            try:
-                self._model = WhisperModel(self.name, device="cpu", compute_type="int8", local_files_only=True)
-            except Exception as err:
-                if os.environ.get("LYRICS_ALLOW_DOWNLOAD") != "1":
-                    raise SystemExit(f"Whisper model '{self.name}' is not on this computer. Ask the user, then run again with "
-                                     f"LYRICS_ALLOW_DOWNLOAD=1 (small is about 480 MB).\n{err}")
-                self._model = WhisperModel(self.name, device="cpu", compute_type="int8")
+            models.require(self.name)
+            self._model = WhisperModel(self.name, device="cpu", compute_type="int8", local_files_only=True)
         return self._model
 
     def heard(self):
@@ -70,13 +101,13 @@ class Listener:
         return [w for w in data["words"] if norm(w[0])]
 
     def again(self, start, end, text):
-        """Listen to a short piece once more, with the lines expected there as a hint."""
+        """Listen to a short piece once more, with the lines expected there as a hint, or none."""
         song = hashlib.sha1(self.audio.tobytes()).hexdigest()[:12]
         ask = hashlib.sha1(f"{self.name}|{self.language}|{start:.2f}|{end:.2f}|{text}".encode()).hexdigest()[:10]
         file = self.cache / f"again_{song}_{ask}.json"
         if not file.exists():
             segments, _ = self.model.transcribe(self.audio[int(start * RATE):int(end * RATE)], language=self.language, word_timestamps=True,
-                                                initial_prompt=text, condition_on_previous_text=False, temperature=0.0)
+                                                initial_prompt=text or None, condition_on_previous_text=False, temperature=0.0)
             words = [[w.word.strip(), float(w.start) + start, float(w.end) + start] for s in segments for w in s.words]
             file.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
         return [w for w in json.loads(file.read_text(encoding="utf-8")) if norm(w[0])]
@@ -105,7 +136,7 @@ class Listener:
         model = self.model
         view, begin, frames = self.window(start, end)
         tok = Tokenizer(model.hf_tokenizer, True, task="transcribe", language=self.language)
-        ids = [tok.encode(" " + w) for w in words]
+        ids = [tok.encode(w if self.language in DENSE else " " + w) for w in words]
         found = model.model.align(view, tok.sot_sequence, [[i for w in ids for i in w]], frames * 2, median_filter_width=7)[0]
         first = {}
         for token, frame in found.alignments:
@@ -315,9 +346,50 @@ def time_lines(lines, listener, heard, duration):
         line["end"] = words[-1]["end"]
 
 
+def listen_apart(lines, listener, heard, duration, overlap=4.0):
+    """Hear the stretches that were not understood on their own: an intro or a solo in the same 30 s can hide the singing after it.
+
+    Where the cut falls changes what Whisper understands, so a few lengths are tried and the best one is kept.
+    """
+    better, i = list(heard), 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and lines[j]["heard"] < 0.34:
+            j += 1
+        if j == i:
+            i += 1
+            continue
+        lo = max((line["end"] for line in lines[:i]), default=0.0)
+        hi = lines[j]["start"] if j < len(lines) else duration
+        texts = [w["text"] for line in lines[i:j] for w in line["words"]]
+        score = lambda words: len(exact(texts, words, match(texts, words))) if words else 0
+        best = [w for w in better if lo <= w[1] < hi]
+        most = score(best)
+        for piece in (20.0, 17.0, 14.0):
+            if most >= 0.7 * len(texts):
+                break
+            new, end = [], hi
+            while 1.0 < end - lo and hi - end < 60:
+                start = max(lo, end - piece)
+                stop = end if end == hi else end - overlap / 2   # neighbours share a few seconds: each keeps its own half
+                first = start + overlap / 2 if start > lo else start
+                new += [w for w in listener.again(max(0.0, start - 0.3), min(duration, end + 0.3), "") if first <= w[1] < stop]
+                if start == lo:
+                    break
+                end = start + overlap
+            new.sort(key=lambda w: w[1])
+            if listener.language in DENSE:
+                new = regroup(texts, new)
+            if score(new) > most:
+                best, most = new, score(new)
+        better = [w for w in better if not lo <= w[1] < hi] + best
+        i = j
+    return sorted(better, key=lambda w: w[1])
+
+
 def listen_closer(lines, listener, heard, duration, size=12.0):
     """Hear the song again in pieces of a few lines, and keep each piece that confirms more of its lyrics than before."""
-    i, better = 0, list(heard)
+    i, better, dense = 0, list(heard), listener.language in DENSE
     while i < len(lines):
         j = i + 1
         while j < len(lines) and lines[j]["end"] - lines[i]["start"] <= size:
@@ -326,7 +398,9 @@ def listen_closer(lines, listener, heard, duration, size=12.0):
         a = max(0.0, group[0]["start"] - 0.6)
         b = min(duration, group[-1]["end"] + 0.6, a + 28)
         texts = [w["text"] for line in group for w in line["words"]]
-        new = listener.again(a, b, " ".join(line["text"] for line in group))
+        new = listener.again(a, b, " ".join(line["text"].replace(" ", "") if dense else line["text"] for line in group))
+        if dense:
+            new = regroup(texts, new)
         # the cut edges are unreliable: they stay as they were
         lo, hi = group[0]["start"] - 0.25, lines[j]["start"] - 0.1 if j < len(lines) else duration
         new = [w for w in new if lo <= w[1] < hi]
@@ -378,7 +452,8 @@ def time_plain(lines, listener, heard, duration):
         after = times.get(n + 1, duration) if len(group) > 1 else times[n] + 1.0
         if n in pairs:
             after = min(after, heard[pairs[n]][2])
-        times[n] = max(times[n], after - 0.16 - 0.06 * len(norm(texts[n])))
+        if not (n in pairs and listener.language in DENSE):   # regroup() has already done it, character by character
+            times[n] = max(times[n], after - 0.16 - 0.06 * letters(texts[n]))
         n += len(group)
     for i, w in enumerate(words):
         w["start"] = max(times[i], words[i - 1]["start"] if i else 0.0)
@@ -396,7 +471,7 @@ def time_plain(lines, listener, heard, duration):
 
 
 def sung_length(text):
-    return 0.15 + 0.06 * len(norm(text))
+    return 0.15 + 0.06 * letters(text)
 
 
 def unstack(words, duration):
@@ -463,6 +538,8 @@ def sync(level, lines, audio_path, cache, model="small", language=None, offset=N
     notes = []
     given = level
     tag_brackets(lines)
+    if listener.language in DENSE:
+        heard = regroup([w["text"] for line in lines for w in line["words"]], heard)
     fit = belongs(lines, heard)
     if fit < 0.06:
         told = (f"only {fit:.0%} of the lyrics were heard in this audio: probably the wrong song or language, or vocals too buried "
@@ -489,7 +566,6 @@ def sync(level, lines, audio_path, cache, model="small", language=None, offset=N
             elif spread > 0.5:
                 notes.append("the timings do not fit this audio: another version of the song")
                 total = sum(len(line["words"]) for line in lines)
-                notes.append(f"the timings do not fit this audio (drift {drift:+.2f}s per minute): another version of the song")
                 if sure(lines, heard) >= 0.4 * total:
                     level = "plain"
                     notes.append("so every word was timed again from the audio")
@@ -509,6 +585,8 @@ def sync(level, lines, audio_path, cache, model="small", language=None, offset=N
         time_lines(lines, listener, heard, duration)
     elif level == "plain":
         lines = in_reading_order(lines) if any(line["backing"] for line in lines) or given != "plain" else lines
+        time_plain(lines, listener, heard, duration)
+        heard = listen_apart(lines, listener, heard, duration)
         time_plain(lines, listener, heard, duration)
         time_plain(lines, listener, listen_closer(lines, listener, heard, duration), duration)
         weak = [line for line in lines if line["heard"] < 0.34]

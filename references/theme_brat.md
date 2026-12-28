@@ -15,4 +15,4 @@ One block of narrow, slightly soft sans text in the middle of an empty screen. M
 - One lyric line is one block. Long lines split at a pause or comma; lines sung over each other share a block.
 - Options, with `--set name=value`: `size`, `squeeze`, `column`, `rows`, `soft`, `linger`, `image_blur` (0 = sharp cover),
   `contrast` (lower = brighter cover), `font` (a .ttf/.otf; other alphabets pick an installed font by themselves).
-- Chinese and Japanese lyrics need spaces where rows may break.
+- Chinese and Japanese lyrics need spaces where rows may break. See "Lyrics not in Latin letters" in `SKILL.md`.

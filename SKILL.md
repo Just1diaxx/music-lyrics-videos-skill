@@ -1,6 +1,6 @@
 ---
 name: music-lyrics-videos
-description: Turns a song (mp3 or other audio) and its lyrics (word-synced, line-synced or plain text; ttml, lrc, srt, vtt, txt, or pasted in chat) into a full 1920x1080 lyrics video, in a choice of themes such as brat. Times unsynced lyrics from the audio and checks synced ones against it. Use when the user wants a lyrics or lyric video, a brat-style lyrics video, karaoke-like text for a song, or wants lyrics synced or timed to an audio file.
+description: Turns a song (mp3 or other audio) and its lyrics (word-synced, line-synced or plain text; ttml, lrc, srt, vtt, txt, or pasted in chat) into a full 1920x1080 lyrics video, in a choice of themes such as brat. Times unsynced lyrics from the audio, checks synced ones against it, and can show other alphabets romanized. Use when the user wants a lyrics or lyric video, a brat-style lyrics video, karaoke-like text for a song, or wants lyrics synced or timed to an audio file.
 ---
 
 # Music lyrics videos
@@ -9,28 +9,35 @@ description: Turns a song (mp3 or other audio) and its lyrics (word-synced, line
 absolute paths and `-o` in an `out` folder next to them. Never write a new renderer for one video: change the options, the timing file or the theme.
 
 ## Setup (once)
-`pip install -r scripts/requirements.txt`, plus `ffmpeg` on PATH and Python 3.10+. Timing uses the Whisper `small` model locally, on the CPU.
-If the script says the model is missing, ask before downloading it (about 480 MB), then run once with `LYRICS_ALLOW_DOWNLOAD=1`.
+`pip install -r scripts/requirements.txt`, plus `ffmpeg` on PATH and Python 3.10+. Whisper listens to the song on this computer, on the CPU.
 
 ## What to ask
 Needed: the audio, the lyrics, a theme. Look in the user's folder first. Ask only for what is missing, in one message:
 - **theme and variant**: `python scripts/make_video.py --themes` lists them. No theme is the default. If the user has not named one, ask.
+- **Whisper version**: run `python scripts/make_video.py --models` and offer that list, with what is installed and the download size of the
+  rest. Suggest `small` for clear singing in a widely spoken language, `turbo` or larger for Japanese, Korean, Chinese, synthetic or buried
+  voices. Skip the question when the song is already timed (`out/song.json`). No preference: use an installed one.
 - **case**: `lower` (all lowercase) or `normal` (as written).
+- **alphabet**: only when the lyrics are not in Latin letters: as written, or romanized. Lyrics that are already romanized stay as they are:
+  do not ask, and never turn them back into the original script on screen.
 - **image**: only when the variant needs one. Without `--image`, the cover inside the audio file is used; ask only if there is none.
 
 Do not ask about formats, sync level, language or fps: the script finds them.
 Lyrics pasted in the chat? Save them word for word as `lyrics.txt` in the project folder.
 No lyrics given? Ask for them. Do not type a song's lyrics from memory.
 
+If the chosen Whisper version is not installed, the choice is the permission: say its size, then run
+`python scripts/make_video.py --install-model NAME` in the background. Never install one the user did not choose.
+
 ## Workflow
 1. **Time the lyrics. Always first, also when they are already synced.**
-   `python scripts/make_video.py --lyrics L --audio A --sync -o out/song.json`
+   `python scripts/make_video.py --lyrics L --audio A --sync --model M -o out/song.json`
 
    | Lyrics | What happens |
    |---|---|
    | word-synced | measured against the audio; moved when early or late as a whole |
    | line-synced | same check, then each word is timed inside its line |
-   | plain | every word is timed from the audio, which is heard twice: whole, then closer, a few lines at a time (one to three minutes) |
+   | plain | every word is timed from the audio, which is heard whole, then again where little was understood, then closer, a few lines at a time (one to three minutes with `small`, about five with `turbo`) |
    | synced for another version of the song | stretched when faster or slower, moved part by part when something was cut, else timed again |
 
    Lyrics that were not word-synced are saved, once timed, in the project folder as `<name>.synced.<format>` (txt and srt become ttml).
@@ -38,7 +45,7 @@ No lyrics given? Ask for them. Do not type a song's lyrics from memory.
 
    Then act on what it prints:
    - `language:` wrong for these lyrics: pass `--language xx`.
-   - it stops with "wrong song or language": compare the lyrics with the song title before trying anything else.
+   - "wrong song or language" (plain lyrics stop there, synced ones only get a WARNING): compare the lyrics with the song title before trying anything else.
    - `CHECK 12.72s ...`: a line the audio did not confirm, usually ad-libs or buried voices. When it is clearly wrong (far from its
      neighbours, several squeezed together), correct it in `out/song.json`; the saved lyrics follow on the next run.
 2. **Look.** Same command with `--lyrics out/song.json --theme T --variant V --case C --stills out/sheet.png`, then open the sheet.
@@ -52,6 +59,22 @@ No lyrics given? Ask for them. Do not type a song's lyrics from memory.
 Deliver the path, the length, how the timing was made, and which lines are estimates. After feedback, change options or the timing file and
 render under a new name.
 
+## Lyrics not in Latin letters
+- Japanese, Chinese or Thai text without spaces, plain or line-synced: before timing, make a copy (`<name>.spaced.txt`, in the project
+  folder) with a space between words, particles attached to theirs, and change nothing else. Words are timed one by one and rows break only at spaces. A word-synced file needs this (a space between the spans that
+  start a new word) only when it is shown as written: the romanization sheet adds the spaces itself.
+- **Romanized**: time the original script first, then
+  1. `python scripts/make_video.py --lyrics out/song.json --audio A --roman-sheet out/roman.txt`
+  2. Fill in every `?` yourself: `君|の| 名前は => kimi| no| namae wa`. Write what is sung (は as wa, を as o; readings the lyrics give for a
+     kanji), in the usual system for the language (Hepburn, Revised Romanization, pinyin without tones), one spelling per word throughout.
+     Keep the number of `|`; put spaces between words. Leave Latin words as they are.
+  3. Add `--roman out/roman.txt` to the stills and render commands. It stops and names any row that is wrong.
+
+  The saved `.synced` file keeps the original script. Tell the user about readings you were not sure of.
+- **Already romanized, not word-synced**: Whisper hears the original script, so the timing may stop with "wrong song or language". Then write
+  a copy in the original script only for timing, and fill the sheet with the user's own romanized words, unchanged. Do not hand over that
+  copy or its `.synced` file as the user's lyrics.
+
 ## Rules
 - Words come from the user's lyrics, never from what Whisper heard. Point out probable typos; do not fix them silently.
 - Every main word is shown. **Background vocals are hidden only while a main singer is singing.** In any pause, before, between
@@ -61,7 +84,7 @@ render under a new name.
   `x-bg` span in ttml, a `[bg:...]` row in lrc. A line that is all in parentheses is all background.
 - Words sung by two voices at the same time are shown once. The same words sung again later are shown again.
 - Words the file times in pieces (`Di|cio|tto`) appear piece by piece: di, dicio, diciotto.
-- `***` or `[?]` in the lyrics is often a beep: leave it out and mention it, never guess the word.
+- `***` or `[?]` in the lyrics is often a beep: it is left out of the video. Mention it, never guess the word.
 - The song is used as it is: no cuts, no volume change.
 - Remind the user once, if they plan to publish, that the song, lyrics and cover need the rights holder's permission.
 

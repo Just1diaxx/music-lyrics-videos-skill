@@ -3,6 +3,8 @@ import json
 import re
 import subprocess
 
+import lyrics
+
 
 def report(theme, lines, hidden, source_level):
     """Lines of text: problems to look at, then facts to tell the user."""
@@ -17,9 +19,9 @@ def report(theme, lines, hidden, source_level):
             out.append(f"LOOK {label}: the last word appears as the phrase leaves")
     if getattr(theme, "missing", None):
         out.append(f"LOOK the font has no glyph for: {' '.join(theme.missing)} (use --set font=PATH)")
-    blanks = [f"{w['start']:.1f}s" for line in lines for w in line["words"] if re.search(r"\*{2,}|\?\]|_{2,}", w["text"])]
+    blanks = [f"{w['start']:.1f}s" for line in lines for w in line["words"] if lyrics.UNKNOWN.search(w["text"])]
     if blanks:
-        out.append(f"TELL censored or unknown words, not shown or shown as written: {', '.join(blanks)}")
+        out.append(f"TELL censored or unknown words, left out, or shown as far as written: {', '.join(blanks)}")
     starts = sorted((line["start"], line["end"]) for line in lines)
     gaps, at = [], 0.0
     for a, b in starts:
