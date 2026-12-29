@@ -1,6 +1,8 @@
 """Scrolling lyrics that fill with light as they are sung, next to the cover, over a moving blurred cover. Style of Spicy Lyrics.
 
 SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 Just1diaxx
+Modified from Spicy Lyrics (rewritten in Python), 2026.
 A Python rewrite of the "Spring" look of Spicy Lyrics by Spikerko (https://github.com/Spikerko/spicy-lyrics, AGPL-3.0): the curves,
 springs, sizes and opacities are theirs. The background follows Kawarp (https://github.com/better-lyrics/kawarp, MIT). The spring
 is a port of https://github.com/Fraktality/spr, copyright Fractality, MIT.
