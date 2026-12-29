@@ -38,7 +38,7 @@ Is the timing off somewhere? Before rendering, you can fix it yourself, for exam
 - Times plain or line-synced lyrics word by word, and saves them as a word-synced file next to yours.
 - Corrects synced lyrics that are early, late, made for a faster or slower version, or for one with a part cut.
 - Notices when the lyrics belong to another song.
-- In `brat`, hides background vocals while a main singer is singing and shows doubled lines once. `spicy` shows a word-synced `.ttml` as it is written.
+- In `brat` and `neon`, hides background vocals while a main singer is singing and shows doubled lines once. `spicy` shows a word-synced `.ttml` as it is written.
 - Builds up words timed in syllables.
 - Shows lyrics in other alphabets as written or romanized, as you choose. The timing always uses the original script.
 - Reports what deserves a look before rendering, and checks the finished file.
@@ -49,6 +49,7 @@ Mumbled ad-libs and voices buried in the music are estimates: the report lists t
 | Theme | Variants |
 |---|---|
 | `brat` | `black`, `white`, `green`, `image` (needs the cover) |
+| `neon` | `yellow` (glowing text behind rainy glass; both colours can be changed) |
 | `spicy` | `spring` (needs the cover) |
 
 The cover inside the audio file is used when there is one. As in Spicy Lyrics, `spicy` lists the songwriters named in the `.ttml` after the last line ("Written by ...").
@@ -61,9 +62,9 @@ The cover inside the audio file is used when there is one. As in Spicy Lyrics, `
 | `scripts/` | Lyrics parsing, timing with Whisper, romanization, checks, the themes, and `make_video.py` to run it all |
 
 ## Credits
-`spicy` is a Python rewrite of the look of [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) by Spikerko: all credit for the design goes there. Its moving background follows [Kawarp](https://github.com/better-lyrics/kawarp) (MIT), its springs [spr](https://github.com/Fraktality/spr) (MIT). The text is set in [Inter](https://github.com/rsms/inter) (SIL OFL 1.1, included in `assets/inter`), not in the font of the original.
+`spicy` is a Python rewrite of the look of [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) by Spikerko: all credit for the design goes there. Its moving background follows [Kawarp](https://github.com/better-lyrics/kawarp) (MIT), its springs [spr](https://github.com/Fraktality/spr) (MIT). The text is set in [Inter](https://github.com/rsms/inter) (SIL OFL 1.1, included in `assets/inter`), not in the font of the original. `neon` is set in [Bebas Neue](https://github.com/dharmatype/Bebas-Neue) by Dharma Type (SIL OFL 1.1, included in `assets/bebas`).
 
 ## Licences
-This skill is GPL-3.0 (see [LICENSE](LICENSE)), except `scripts/themes/spicy.py`, which derives from Spicy Lyrics and is under the [AGPL-3.0](licenses/AGPL-3.0-spicylyrics.txt). The licences of Kawarp and spr are in [licenses](licenses/MIT-kawarp-spr.txt), the one of Inter in [assets/inter](assets/inter/LICENSE.txt). Songs, lyrics and covers belong to their owners: get permission before you publish.
+This skill is GPL-3.0 (see [LICENSE](LICENSE)), except `scripts/themes/spicy.py`, which derives from Spicy Lyrics and is under the [AGPL-3.0](licenses/AGPL-3.0-spicylyrics.txt). The licences of Kawarp and spr are in [licenses](licenses/MIT-kawarp-spr.txt), the one of Inter in [assets/inter](assets/inter/LICENSE.txt), the one of Bebas Neue in [assets/bebas](assets/bebas/OFL.txt). Songs, lyrics and covers belong to their owners: get permission before you publish.
 
 Made by [Just1diaxx](https://github.com/Just1diaxx).

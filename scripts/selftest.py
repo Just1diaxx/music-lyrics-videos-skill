@@ -159,6 +159,30 @@ def main():
         same("spicy without a cover refused", True, False)
     except ValueError:
         done += 1
+
+    # neon: capitals, pieces, long lines, and the same picture whichever frame is drawn first
+    mod = themes.load("neon")
+    long = [{"text": "", "start": 5.0, "end": 9.0, "backing": False,
+             "words": [piece(t, 5 + n * 0.4, 5.4 + n * 0.4) for n, t in enumerate("one, two (three) don't stop singing every single word".split())]}]
+    build = lambda **o: mod.Theme({"lines": shown[:1] + long, "duration": 14.0}, "yellow", "lower", None, o)
+    one, two = build(), build()
+    same("neon shows every word, in capitals", [u["text"] for card in one.cards for u in card["units"]],
+         ["WA", "TER", "FALLS", "ONE", "TWO", "THREE", "DON'T", "STOP", "SINGING", "EVERY", "SINGLE", "WORD"])
+    same("neon never has more than three rows", max(len({u["y"] for u in card["units"]}) for card in one.cards) <= 3, True)
+    same("neon lights every word before it leaves", [all(lit == 1 for _, lit in one.light(card, card["full"] + 0.01)) for card in one.cards], [True] * len(one.cards))
+    same("neon: the light follows the fade", [[round(x, 1) for x in one.light(one.cards[0], t)[0]] for t in (1.0, 1.15, 1.4)], [[0, 0], [0.5, 0], [1, 1]])
+    same("neon uses the font it comes with", one.fonts[0].getname()[0], "Bebas Neue")
+    for t in (8.0, 1.5):
+        one.frame(one.key(t))
+    same("neon frames do not depend on the order", one.frame(one.key(2.5)).tobytes() == two.frame(two.key(2.5)).tobytes(), True)
+    dry = build(rain=0.0)
+    same("neon without rain is black before the first word", dry.frame(dry.key(0.5)).getbbox(), None)
+    for wrong in ({"color": "nothing"}, {"lens": -0.1}):
+        try:
+            build(**wrong)
+            same(f"neon refuses {wrong}", True, False)
+        except ValueError:
+            done += 1
     print(f"ok: {done} checks")
 
 
