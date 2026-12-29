@@ -11,7 +11,7 @@ A skill for Claude Code and other AI agents that turns a song and its lyrics int
 > [!CAUTION]
 > Always review and approve any agent skill you download from the internet. Unlike opaque packages, every script here is open and readable so you can verify what runs on your machine.
 
-![The spicy theme and the green, black and white brat variants](assets/preview/themes.jpg)
+![The spicy and neon themes, and the green, black, white and image brat variants](assets/preview/themes.jpg)
 
 ## Install
 ```bash
